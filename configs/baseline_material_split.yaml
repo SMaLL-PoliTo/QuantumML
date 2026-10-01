@@ -1,0 +1,20 @@
+data:
+  data_file: ../data/raw/thermo_gbdt_features.xlsx
+
+  label_col: label
+  formula_col: formula
+  temperature_col: temperature(K)
+
+  resolve_label_conflicts: keep_positive
+
+  sampling_mode: row
+  n_samples: 1000
+  random_state: 42
+
+  verbose: true
+
+split:
+  split_mode: material
+  test_size: 0.30
+  random_state: 42
+  verbose: true
