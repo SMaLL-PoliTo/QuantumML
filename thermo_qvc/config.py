@@ -5,11 +5,14 @@ from typing import Any
 import yaml
 
 from thermo_qvc.data import DataConfig
-
+from thermo_qvc.splits import SplitConfig
+from thermo_qvc.classical import ClassicalConfig
 
 @dataclass(frozen=True)
 class ExperimentConfig:
     data: DataConfig
+    split: SplitConfig
+    classical: ClassicalConfig
 
 
 def _resolve_path(path_value: str | Path, config_path: Path) -> Path:
@@ -63,6 +66,35 @@ def parse_data_config(raw: dict[str, Any], config_path: Path) -> DataConfig:
         verbose=bool(data_config.get("verbose", False)),
     )
 
+def parse_split_config(raw: dict) -> SplitConfig:
+    """Parses the split section of a YAML config as a SplitConfig object."""
+    if "split" not in raw:
+        raise KeyError("Config file must contain a top-level 'split' section.")
+    
+    split_config = raw.get("split", {})
+
+    return SplitConfig(
+        method=split_config.get("method", "material"),
+        test_size=float(split_config.get("test_size", 0.30)),
+        random_state=int(split_config.get("random_state", 42)),
+        run_row_split_diagnostic=bool(split_config.get("run_row_split_diagnostic", True)),
+        verbose=bool(split_config.get("verbose", False)),
+    )
+
+def parse_classical_config(raw: dict) -> ClassicalConfig:
+    """Parses the classical section of a YAML config as a ClassicalConfig object."""
+    if "classical" not in raw:
+        raise KeyError("Config file must contain a top-level 'classical' section.")
+
+    classical_config = raw.get("classical", {})
+
+    return ClassicalConfig(
+        model=classical_config.get("model", "logistic_regression"),
+        max_iter=int(classical_config.get("max_iter", 1000)),
+        random_state=int(classical_config.get("random_state", 42)),
+        cv_folds=int(classical_config.get("cv_folds", 5)),
+        verbose=bool(classical_config.get("verbose", False)),
+    )
 
 def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
     config_path = Path(config_path)
@@ -70,4 +102,6 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
 
     return ExperimentConfig(
         data=parse_data_config(raw, config_path),
+        split=parse_split_config(raw),
+        classical=parse_classical_config(raw)
     )

@@ -204,5 +204,3 @@ cython_debug/
 # Data
 data/
 notebooks/
-thermo_qvc/
-pyproject.toml

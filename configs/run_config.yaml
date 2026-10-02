@@ -14,7 +14,15 @@ data:
   verbose: true
 
 split:
-  split_mode: material
+  method: material
   test_size: 0.30
   random_state: 42
+  run_row_split_diagnostic: true
+  verbose: true
+
+classical:
+  model: logistic_regression
+  max_iter: 1000
+  random_state: 42
+  cv_folds: 5
   verbose: true
