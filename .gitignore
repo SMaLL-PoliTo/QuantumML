@@ -201,6 +201,7 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
-# Data
+# Local files
 data/
 notebooks/
+outputs/

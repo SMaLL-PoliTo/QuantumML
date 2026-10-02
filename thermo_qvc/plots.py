@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-
 from sklearn.metrics import (
     ConfusionMatrixDisplay,
     confusion_matrix,
@@ -80,12 +79,7 @@ def plot_sorted_prediction_scores(
     if missing:
         raise ValueError(f"Missing required columns: {sorted(missing)}")
 
-    results = (
-        predictions
-        .sort_values(probability_col)
-        .reset_index(drop=True)
-        .copy()
-    )
+    results = predictions.sort_values(probability_col).reset_index(drop=True).copy()
 
     x = np.arange(len(results))
     correct_mask = results[correct_col].to_numpy(dtype=bool)

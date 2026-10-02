@@ -3,17 +3,11 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
-
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    classification_report,
-    roc_auc_score,
-)
+from sklearn.metrics import accuracy_score, classification_report, roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-
 
 ClassicalModel = Literal["logistic_regression"]
 
@@ -41,21 +35,25 @@ class ClassicalResult:
     coefficients: pd.DataFrame
     predictions: pd.DataFrame
 
+
 def make_lr_model(config: ClassicalConfig) -> Pipeline:
     """Create the classical logistic-regression baseline."""
     if config.model != "logistic_regression":
         raise ValueError("Only 'logistic_regression' is currently supported.")
 
-    return Pipeline([
-        ("scaler", StandardScaler()),
-        (
-            "classifier",
-            LogisticRegression(
-                max_iter=config.max_iter,
-                random_state=config.random_state,
+    return Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            (
+                "classifier",
+                LogisticRegression(
+                    max_iter=config.max_iter,
+                    random_state=config.random_state,
+                ),
             ),
-        ),
-    ])
+        ]
+    )
+
 
 def fit_classical_baseline(
     X_train: pd.DataFrame,
@@ -110,29 +108,27 @@ def fit_classical_baseline(
     coef = classifier.coef_[0]
 
     coefficients = (
-        pd.DataFrame({
-            "feature": feature_cols,
-            "coefficient": coef,
-            "abs_coefficient": np.abs(coef),
-        })
+        pd.DataFrame(
+            {
+                "feature": feature_cols,
+                "coefficient": coef,
+                "abs_coefficient": np.abs(coef),
+            }
+        )
         .sort_values("abs_coefficient", ascending=False)
         .reset_index(drop=True)
     )
 
-    predictions = pd.DataFrame({
-        "formula": formulas_test.values,
-        "true_label": y_test.values,
-        "pred_label": y_pred,
-        "prob_label_1": y_score,
-    })
-    predictions["correct"] = (
-        predictions["true_label"] == predictions["pred_label"]
+    predictions = pd.DataFrame(
+        {
+            "formula": formulas_test.values,
+            "true_label": y_test.values,
+            "pred_label": y_pred,
+            "prob_label_1": y_score,
+        }
     )
-    predictions = (
-        predictions
-        .sort_values("prob_label_1")
-        .reset_index(drop=True)
-    )
+    predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
+    predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
 
     if verbose:
         print("\n--- CLASSICAL CLASSIFIER RESULTS ---")
@@ -142,9 +138,7 @@ def fit_classical_baseline(
         print(report_text)
         print("\nGrouped CV ROC-AUC on training set:")
         print(np.round(cv_auc, 3))
-        print(
-            f"Mean ± std: {cv_auc.mean():.3f} ± {cv_auc.std():.3f}"
-        )
+        print(f"Mean ± std: {cv_auc.mean():.3f} ± {cv_auc.std():.3f}")
 
     return ClassicalResult(
         model=model,

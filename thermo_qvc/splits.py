@@ -29,6 +29,7 @@ def _vprint(verbose: bool, *args, **kwargs) -> None:
     if verbose:
         print(*args, **kwargs)
 
+
 def split_diagnostics(
     name: str,
     X_train: pd.DataFrame,
@@ -53,6 +54,7 @@ def split_diagnostics(
         "test_class1_rows": int((y_test == 1).sum()),
     }
 
+
 def make_row_split_for_leakage_diagnostic(
     X: pd.DataFrame,
     y: pd.Series,
@@ -75,6 +77,7 @@ def make_row_split_for_leakage_diagnostic(
         random_state=random_state,
     )
 
+
 def make_material_split(
     X: pd.DataFrame,
     y: pd.Series,
@@ -85,10 +88,12 @@ def make_material_split(
     label_col: str = "label",
 ):
     materials = (
-        pd.DataFrame({
-            formula_col: formulas,
-            label_col: y,
-        })
+        pd.DataFrame(
+            {
+                formula_col: formulas,
+                label_col: y,
+            }
+        )
         .drop_duplicates()
         .reset_index(drop=True)
     )
@@ -123,6 +128,7 @@ def make_material_split(
         formulas.loc[mask_train].copy(),
         formulas.loc[mask_test].copy(),
     )
+
 
 def make_split_data(
     X: pd.DataFrame,
@@ -249,8 +255,7 @@ def make_split_data(
             f"{formulas_train.nunique()} formulas"
         )
         print(
-            f"Test set: {X_test.shape[0]} rows, "
-            f"{formulas_test.nunique()} formulas"
+            f"Test set: {X_test.shape[0]} rows, " f"{formulas_test.nunique()} formulas"
         )
         print("\nClass distribution in test set:")
         print(y_test.value_counts().sort_index())

@@ -26,3 +26,12 @@ classical:
   random_state: 42
   cv_folds: 5
   verbose: true
+
+outputs:
+  root_dir: ../outputs/runs
+  run_name: null
+  save_config: true
+  save_tables: true
+  save_figures: true
+  figure_format: png
+  dpi: 300
