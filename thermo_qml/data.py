@@ -190,9 +190,13 @@ def sample_dataset(
             random_state=random_state,
         )
 
-        return pd.concat([df_0, df_1]).sort_index().reset_index(drop=True)
+        sampled = (
+            pd.concat([df_0, df_1])
+            .sort_index()
+            .reset_index(drop=True)
+        )
 
-    if sampling_mode == "material":
+    elif sampling_mode == "material":
         material_table = (
             df[[formula_col, label_col]].drop_duplicates().reset_index(drop=True)
         )

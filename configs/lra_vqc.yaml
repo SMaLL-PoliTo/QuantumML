@@ -1,5 +1,5 @@
 data:
-  data_file: ../data/raw/thermo_gbdt_features.xlsx
+  data_file: ../data/raw/thermo_big_qml.xlsx
 
   label_col: label
   formula_col: formula

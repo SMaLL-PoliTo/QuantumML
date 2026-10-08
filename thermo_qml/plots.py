@@ -212,7 +212,7 @@ def plot_logistic_coefficients(
     abs_coefficient_col: str = "abs_coefficient",
     top_n: int | None = 25,
     title: str = "Qualitative feature importance",
-    xlabel: str = "Logistic-regression coefficient",
+    xlabel: str = "Logistic-regression coefficient (standardized features)",
     figsize: tuple[float, float] | None = None,
 ):
     """

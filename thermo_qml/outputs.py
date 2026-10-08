@@ -22,18 +22,18 @@ class OutputConfig:
 
 def make_run_name(
     *,
-    n_samples: int,
-    classical_model: str,
+    method: str,
+    sample_size: int,
 ) -> str:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    return f"{timestamp}_n{n_samples}_{classical_model}"
+    return f"{method}/{timestamp}_n{sample_size}"
 
 
 def create_run_dir(
     config: OutputConfig,
     *,
     n_samples: int,
-    classical_model: str,
+    method: str,
 ) -> Path:
     root_dir = Path(config.root_dir)
     root_dir.mkdir(parents=True, exist_ok=True)
@@ -41,8 +41,8 @@ def create_run_dir(
     run_name = config.run_name
     if run_name is None:
         run_name = make_run_name(
-            n_samples=n_samples,
-            classical_model=classical_model,
+            sample_size=n_samples,
+            method=method,
         )
 
     run_dir = root_dir / run_name

@@ -1,0 +1,37 @@
+data:
+  data_file: ../data/raw/thermo_big_qml.xlsx
+
+  label_col: label
+  formula_col: formula
+  temperature_col: temperature(K)
+
+  resolve_label_conflicts: keep_positive
+
+  sampling_mode: row
+  n_samples: 1000
+  random_state: 42
+
+  verbose: true
+
+split:
+  method: material
+  test_size: 0.30
+  random_state: 42
+  run_row_split_diagnostic: true
+  verbose: true
+
+classical:
+  model: logistic_regression
+  max_iter: 1000
+  random_state: 42
+  cv_folds: 5
+  verbose: true
+
+outputs:
+  root_dir: ../outputs/runs
+  run_name: null
+  save_config: true
+  save_tables: true
+  save_figures: true
+  figure_format: png
+  dpi: 300

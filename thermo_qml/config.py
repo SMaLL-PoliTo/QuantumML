@@ -4,17 +4,19 @@ from typing import Any
 
 import yaml
 
-from thermo_qvc.classical import ClassicalConfig
-from thermo_qvc.data import DataConfig
-from thermo_qvc.outputs import OutputConfig
-from thermo_qvc.splits import SplitConfig
+from thermo_qml.classical import ClassicalConfig
+from thermo_qml.data import DataConfig
+from thermo_qml.outputs import OutputConfig
+from thermo_qml.splits import SplitConfig
 
 
 @dataclass(frozen=True)
 class ExperimentConfig:
+    method: str
     data: DataConfig
     split: SplitConfig
     classical: ClassicalConfig
+    quantum: ...
     outputs: OutputConfig
 
 
