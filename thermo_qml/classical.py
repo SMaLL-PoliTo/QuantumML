@@ -16,15 +16,30 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import StratifiedGroupKFold, cross_val_score
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
-ClassicalModel = Literal["logistic_regression"]
+try:
+    from xgboost import XGBClassifier
+except ImportError:  # Keep logistic-regression runs usable without XGBoost installed.
+    XGBClassifier = None
+
+ClassicalModel = Literal["logistic_regression", "xgboost"]
+ScalerType = Literal["standard", "minmax"]
 
 
 @dataclass(frozen=True)
 class ClassicalConfig:
     model: ClassicalModel = "logistic_regression"
+    scaler: ScalerType = "standard"
+
+    # Logistic-regression settings
     max_iter: int = 1000
+
+    # XGBoost settings
+    xgb_n_estimators: int = 100
+    xgb_learning_rate: float = 0.05
+    xgb_max_depth: int = 3
+
     random_state: int = 42
     cv_folds: int = 5
     verbose: bool = False
@@ -50,7 +65,8 @@ class ClassicalResult:
     cv_auc: np.ndarray
     cv_auc_mean: float
     cv_auc_std: float
-    coefficients: pd.DataFrame
+    coefficients: pd.DataFrame | None
+    feature_importances: pd.DataFrame | None
     predictions: pd.DataFrame
 
 
@@ -60,23 +76,109 @@ def _vprint(verbose: bool, *args, **kwargs) -> None:
         print(*args, **kwargs)
 
 
-def make_lr_model(config: ClassicalConfig) -> Pipeline:
-    """Create the classical logistic-regression baseline."""
-    if config.model != "logistic_regression":
-        raise ValueError("Only 'logistic_regression' is currently supported.")
+def _make_scaler(config: ClassicalConfig):
+    """Create the feature scaler selected in the classical configuration."""
+    if config.scaler == "standard":
+        return StandardScaler()
+
+    if config.scaler == "minmax":
+        return MinMaxScaler()
+
+    raise ValueError(
+        f"Unknown scaler: {config.scaler!r}. "
+        "Supported scalers are 'standard' and 'minmax'."
+    )
+
+
+def make_classical_model(config: ClassicalConfig) -> Pipeline:
+    """Create the configured classical-classification pipeline."""
+    scaler = _make_scaler(config)
+
+    if config.model == "logistic_regression":
+        classifier = LogisticRegression(
+            max_iter=config.max_iter,
+            random_state=config.random_state,
+        )
+
+    elif config.model == "xgboost":
+        if XGBClassifier is None:
+            raise ImportError(
+                "XGBoost is not installed. Install the 'xgboost' package "
+                "to use model='xgboost'."
+            )
+
+        classifier = XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            n_estimators=config.xgb_n_estimators,
+            learning_rate=config.xgb_learning_rate,
+            max_depth=config.xgb_max_depth,
+            random_state=config.random_state,
+        )
+
+    else:
+        raise ValueError(
+            f"Unknown classical model: {config.model!r}. "
+            "Supported models are 'logistic_regression' and 'xgboost'."
+        )
 
     return Pipeline(
         [
-            ("scaler", StandardScaler()),
-            (
-                "classifier",
-                LogisticRegression(
-                    max_iter=config.max_iter,
-                    random_state=config.random_state,
-                ),
-            ),
+            ("scaler", scaler),
+            ("classifier", classifier),
         ]
     )
+
+
+def make_lr_model(config: ClassicalConfig) -> Pipeline:
+    """Backward-compatible helper for creating the logistic-regression pipeline."""
+    if config.model != "logistic_regression":
+        raise ValueError(
+            "make_lr_model requires config.model='logistic_regression'. "
+            "Use make_classical_model() for a generic classical model."
+        )
+
+    return make_classical_model(config)
+
+
+def _extract_feature_effects(
+    model: Pipeline,
+    feature_cols: list[str],
+    config: ClassicalConfig,
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    """Extract model-specific feature effects without conflating their meaning."""
+    classifier = model.named_steps["classifier"]
+
+    if config.model == "logistic_regression":
+        coef = classifier.coef_[0]
+        coefficients = (
+            pd.DataFrame(
+                {
+                    "feature": feature_cols,
+                    "coefficient": coef,
+                    "abs_coefficient": np.abs(coef),
+                }
+            )
+            .sort_values("abs_coefficient", ascending=False)
+            .reset_index(drop=True)
+        )
+        return coefficients, None
+
+    if config.model == "xgboost":
+        importance = classifier.feature_importances_
+        feature_importances = (
+            pd.DataFrame(
+                {
+                    "feature": feature_cols,
+                    "importance": importance,
+                }
+            )
+            .sort_values("importance", ascending=False)
+            .reset_index(drop=True)
+        )
+        return None, feature_importances
+
+    raise ValueError(f"Unknown classical model: {config.model!r}")
 
 
 def fit_classical_baseline(
@@ -91,14 +193,14 @@ def fit_classical_baseline(
     verbose: bool | None = None,
 ) -> ClassicalResult:
     """
-    Fit and evaluate the classical logistic-regression baseline.
+    Fit and evaluate the configured classical baseline.
 
     Cross-validation is grouped by formula to avoid material leakage.
     """
     if verbose is None:
         verbose = config.verbose
 
-    model = make_lr_model(config)
+    model = make_classical_model(config)
     model.fit(X_train, y_train)
 
     y_train_pred = model.predict(X_train)
@@ -135,7 +237,7 @@ def fit_classical_baseline(
     )
 
     cv_auc = cross_val_score(
-        make_lr_model(config),
+        make_classical_model(config),
         X_train,
         y_train,
         groups=formulas_train,
@@ -143,19 +245,10 @@ def fit_classical_baseline(
         scoring="roc_auc",
     )
 
-    classifier = model.named_steps["classifier"]
-    coef = classifier.coef_[0]
-
-    coefficients = (
-        pd.DataFrame(
-            {
-                "feature": feature_cols,
-                "coefficient": coef,
-                "abs_coefficient": np.abs(coef),
-            }
-        )
-        .sort_values("abs_coefficient", ascending=False)
-        .reset_index(drop=True)
+    coefficients, feature_importances = _extract_feature_effects(
+        model=model,
+        feature_cols=feature_cols,
+        config=config,
     )
 
     predictions = pd.DataFrame(
@@ -170,59 +263,25 @@ def fit_classical_baseline(
     predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
 
     _vprint(
-        config.verbose,
-        "\n--- PROJECTED QUANTUM FEATURE RESULTS ---",
+        verbose,
+        "\n--- CLASSICAL CLASSIFIER RESULTS ---",
     )
+    _vprint(verbose, f"Model:             {config.model}")
+    _vprint(verbose, f"Scaler:            {config.scaler}")
+    _vprint(verbose, f"Training accuracy: {train_accuracy:.4f}")
+    _vprint(verbose, f"Training BCE:      {train_bce:.4f}")
+    _vprint(verbose, f"Training ROC-AUC:  {train_roc_auc:.4f}")
+    _vprint(verbose, f"Training PR-AUC:   {train_pr_auc:.4f}")
+    _vprint(verbose, f"Test accuracy:     {test_accuracy:.4f}")
+    _vprint(verbose, f"Test BCE:          {test_bce:.4f}")
+    _vprint(verbose, f"Test ROC-AUC:      {test_roc_auc:.4f}")
+    _vprint(verbose, f"Test PR-AUC:       {test_pr_auc:.4f}")
+    _vprint(verbose, "\nClassification report:")
+    _vprint(verbose, report_text)
+    _vprint(verbose, "\nGrouped CV ROC-AUC on training set:")
+    _vprint(verbose, np.round(cv_auc, 3))
     _vprint(
-        config.verbose,
-        f"Training accuracy: {train_accuracy:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Training BCE:      {train_bce:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Training ROC-AUC:  {train_roc_auc:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Training PR-AUC:   {train_pr_auc:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Test accuracy:     {test_accuracy:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Test BCE:          {test_bce:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Test ROC-AUC:      {test_roc_auc:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Test PR-AUC:       {test_pr_auc:.4f}",
-    )
-    _vprint(
-        config.verbose,
-        "\nClassification report:",
-    )
-    _vprint(
-        config.verbose,
-        report_text,
-    )
-    _vprint(
-        config.verbose,
-        "\nGrouped CV ROC-AUC on training set:",
-    )
-    _vprint(
-        config.verbose,
-        np.round(cv_auc, 3),
-    )
-    _vprint(
-        config.verbose,
+        verbose,
         f"Mean ± std: {cv_auc.mean():.3f} ± {cv_auc.std():.3f}",
     )
 
@@ -246,5 +305,6 @@ def fit_classical_baseline(
         cv_auc_mean=float(cv_auc.mean()),
         cv_auc_std=float(cv_auc.std()),
         coefficients=coefficients,
+        feature_importances=feature_importances,
         predictions=predictions,
     )

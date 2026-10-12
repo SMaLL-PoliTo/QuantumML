@@ -100,7 +100,11 @@ def parse_classical_config(raw: dict) -> ClassicalConfig:
 
     return ClassicalConfig(
         model=classical_config.get("model", "logistic_regression"),
+        scaler=classical_config.get("scaler", "standard"),
         max_iter=int(classical_config.get("max_iter", 1000)),
+        xgb_n_estimators=int(classical_config.get("xgb_n_estimators", 100)),
+        xgb_learning_rate=float(classical_config.get("xgb_learning_rate", 0.05)),
+        xgb_max_depth=int(classical_config.get("xgb_max_depth", 3)),
         random_state=int(classical_config.get("random_state", 42)),
         cv_folds=int(classical_config.get("cv_folds", 5)),
         verbose=bool(classical_config.get("verbose", False)),

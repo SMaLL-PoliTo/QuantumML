@@ -124,10 +124,17 @@ def save_classical_results(
             classical_result.predictions,
             run_dir / "classical_predictions.csv",
         )
-        save_dataframe(
-            classical_result.coefficients,
-            run_dir / "classical_coefficients.csv",
-        )
+        if classical_result.coefficients is not None:
+            save_dataframe(
+                classical_result.coefficients,
+                run_dir / "classical_coefficients.csv",
+            )
+
+        if classical_result.feature_importances is not None:
+            save_dataframe(
+                classical_result.feature_importances,
+                run_dir / "classical_feature_importances.csv",
+            )
 
 
 def save_pqf_results(

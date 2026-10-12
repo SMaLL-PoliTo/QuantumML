@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import (
     ConfusionMatrixDisplay,
-    auc,
+    average_precision_score,
     confusion_matrix,
     precision_recall_curve,
     roc_auc_score,
@@ -223,9 +223,9 @@ def plot_pr_curve_from_scores(
         y_score,
     )
 
-    pr_auc = auc(
-        recall,
-        precision,
+    pr_auc = average_precision_score(
+        y_true,
+        y_score,
     )
 
     positive_prevalence = float(np.mean(np.asarray(y_true) == 1))
@@ -266,7 +266,7 @@ def plot_pr_curve_from_rates(
         recall,
         precision,
         linewidth=2,
-        label=f"{model_label} (PR-AUC = {pr_auc:.3f})",
+        label=f"{model_label} (AP = {pr_auc:.3f})",
     )
 
     if baseline_precision is not None:

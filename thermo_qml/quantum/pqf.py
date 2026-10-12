@@ -7,18 +7,13 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
-
 from qiskit.circuit import ParameterVector, QuantumCircuit
 from qiskit.circuit.library import zz_feature_map
 from qiskit.primitives import StatevectorEstimator
 from qiskit.quantum_info import SparsePauliOp
 from qiskit_machine_learning.circuit.library import raw_feature_vector
-
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -29,20 +24,21 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 EncodingType = Literal[
-    "angle",                            # Angle encoding: # qubits = # features
-    "zz",                               # ZZ feature map: # qubits = # features
-    "dense_angle",                      # Dense angle encoding: # qubits = # features / 2
-    "dense_zz",                         # Dense ZZ feature map: # qubits = # features / 2
-    "amplitude",                        # Amplitude encoding: # qubits = ceil( log2( # features ) )
+    "angle",  # Angle encoding: # qubits = # features
+    "zz",  # ZZ feature map: # qubits = # features
+    "dense_angle",  # Dense angle encoding: # qubits = # features / 2
+    "dense_zz",  # Dense ZZ feature map: # qubits = # features / 2
+    "amplitude",  # Amplitude encoding: # qubits = ceil( log2( # features ) )
 ]
 
 ObservableType = Literal[
-    "last_z",                           # Z on qubit q=0, i.e. II...IZ
-    "all_z",                            # Z on all qubits, i.e. ZZ...ZZ
-    "pauli_expansion",                  # Complete Pauli expansion up to max_Pauli_weight (1 or 2), excluding the identity
+    "last_z",  # Z on qubit q=0, i.e. II...IZ
+    "all_z",  # Z on all qubits, i.e. ZZ...ZZ
+    "pauli_expansion",  # Complete Pauli expansion up to max_Pauli_weight (1 or 2), excluding the identity
 ]
 
 ProjectedClassicalModel = Literal[
@@ -154,19 +150,13 @@ def normalize_pqf_data(
         raise ValueError("X_test must be a two-dimensional array.")
 
     if X_train_array.shape[1] != X_test_array.shape[1]:
-        raise ValueError(
-            "X_train and X_test must contain the same number of features."
-        )
+        raise ValueError("X_train and X_test must contain the same number of features.")
 
     if y_train_array.shape[0] != X_train_array.shape[0]:
-        raise ValueError(
-            "X_train and y_train have incompatible dimensions."
-        )
+        raise ValueError("X_train and y_train have incompatible dimensions.")
 
     if y_test_array.shape[0] != X_test_array.shape[0]:
-        raise ValueError(
-            "X_test and y_test have incompatible dimensions."
-        )
+        raise ValueError("X_test and y_test have incompatible dimensions.")
 
     if not np.all(
         np.isin(
@@ -174,9 +164,7 @@ def normalize_pqf_data(
             [0, 1],
         )
     ):
-        raise ValueError(
-            "Training labels must be either 0 or 1."
-        )
+        raise ValueError("Training labels must be either 0 or 1.")
 
     if not np.all(
         np.isin(
@@ -184,9 +172,7 @@ def normalize_pqf_data(
             [0, 1],
         )
     ):
-        raise ValueError(
-            "Test labels must be either 0 or 1."
-        )
+        raise ValueError("Test labels must be either 0 or 1.")
 
     feature_min = np.min(X_train_array, axis=0)
     feature_max = np.max(X_train_array, axis=0)
@@ -203,20 +189,12 @@ def normalize_pqf_data(
         expanded_range,
     )
 
-    X_train_normalized = (
-        X_train_array - expanded_min
-    ) / safe_expanded_range
+    X_train_normalized = (X_train_array - expanded_min) / safe_expanded_range
 
-    X_test_normalized = (
-        X_test_array - expanded_min
-    ) / safe_expanded_range
+    X_test_normalized = (X_test_array - expanded_min) / safe_expanded_range
 
-    n_train_outside = _count_values_outside_unit_interval(
-        X_train_normalized
-    )
-    n_test_outside = _count_values_outside_unit_interval(
-        X_test_normalized
-    )
+    n_train_outside = _count_values_outside_unit_interval(X_train_normalized)
+    n_test_outside = _count_values_outside_unit_interval(X_test_normalized)
 
     _vprint(
         config.verbose,
@@ -228,15 +206,13 @@ def normalize_pqf_data(
     )
     _vprint(
         config.verbose,
-        f"Values outside [0, 1] in X_train_normalized: "
-        f"{n_train_outside}",
+        f"Values outside [0, 1] in X_train_normalized: " f"{n_train_outside}",
     )
     _vprint(
         config.verbose,
-        f"Values outside [0, 1] in X_test_normalized: "
-        f"{n_test_outside}",
+        f"Values outside [0, 1] in X_test_normalized: " f"{n_test_outside}",
     )
-    
+
     if config.clip_normalized:
         _vprint(config.verbose, "Clipping normalized values to [0, 1].")
         X_train_normalized = np.clip(X_train_normalized, 0.0, 1.0)
@@ -248,7 +224,7 @@ def normalize_pqf_data(
         expanded_min=expanded_min,
         expanded_max=expanded_max,
         safe_expanded_range=safe_expanded_range,
-        clip_normalized=config.clip_normalized
+        clip_normalized=config.clip_normalized,
     )
 
     return X_train_normalized, X_test_normalized, scaler
@@ -272,9 +248,7 @@ def build_pqf_encoder(
     X_test_normalized = np.asarray(X_test_normalized, dtype=float)
 
     if X_train_normalized.ndim != 2 or X_test_normalized.ndim != 2:
-        raise ValueError(
-            "Normalized train and test inputs must be two-dimensional."
-        )
+        raise ValueError("Normalized train and test inputs must be two-dimensional.")
 
     num_features = X_train_normalized.shape[1]
 
@@ -436,17 +410,11 @@ def build_pqf_encoder(
         block_parameters = list(amplitude_block.parameters)
 
         parameter_mapping = {
-            parameter: (
-                feature_vector[index]
-                if index < len(feature_vector)
-                else 0.0
-            )
+            parameter: (feature_vector[index] if index < len(feature_vector) else 0.0)
             for index, parameter in enumerate(block_parameters)
         }
 
-        amplitude_block = amplitude_block.assign_parameters(
-            parameter_mapping
-        )
+        amplitude_block = amplitude_block.assign_parameters(parameter_mapping)
 
         circuit.compose(
             amplitude_block,
@@ -454,13 +422,9 @@ def build_pqf_encoder(
             inplace=True,
         )
 
-        X_train_encoded = _l2_normalize_rows(
-            X_train_normalized
-        )
+        X_train_encoded = _l2_normalize_rows(X_train_normalized)
 
-        X_test_encoded = _l2_normalize_rows(
-            X_test_normalized
-        )
+        X_test_encoded = _l2_normalize_rows(X_test_normalized)
 
         train_encoded_norms = np.linalg.norm(
             X_train_encoded,
@@ -476,8 +440,7 @@ def build_pqf_encoder(
             1.0,
         ):
             raise RuntimeError(
-                "Amplitude-encoded training samples "
-                "are not L2-normalized."
+                "Amplitude-encoded training samples " "are not L2-normalized."
             )
 
         if not np.allclose(
@@ -485,8 +448,7 @@ def build_pqf_encoder(
             1.0,
         ):
             raise RuntimeError(
-                "Amplitude-encoded test samples "
-                "are not L2-normalized."
+                "Amplitude-encoded test samples " "are not L2-normalized."
             )
 
         _vprint(
@@ -567,9 +529,7 @@ def _l2_normalize_rows(X: np.ndarray) -> np.ndarray:
     )
 
     if np.any(np.isclose(norms, 0.0)):
-        raise ValueError(
-            "Amplitude encoding cannot be applied to a zero-norm sample."
-        )
+        raise ValueError("Amplitude encoding cannot be applied to a zero-norm sample.")
 
     return X / norms
 
@@ -600,9 +560,7 @@ def build_pqf_observables(
     )
 
     if config.observable == "last_z":
-        pauli_strings = [
-            "I" * (num_qubits - 1) + "Z"
-        ]
+        pauli_strings = ["I" * (num_qubits - 1) + "Z"]
         layer_sizes = {}
 
         _vprint(
@@ -611,9 +569,7 @@ def build_pqf_observables(
         )
 
     elif config.observable == "all_z":
-        pauli_strings = [
-            "Z" * num_qubits
-        ]
+        pauli_strings = ["Z" * num_qubits]
         layer_sizes = {}
 
         _vprint(
@@ -623,9 +579,7 @@ def build_pqf_observables(
 
     elif config.observable == "pauli_expansion":
         if config.max_pauli_weight not in (1, 2):
-            raise ValueError(
-                "max_pauli_weight must currently be 1 or 2."
-            )
+            raise ValueError("max_pauli_weight must currently be 1 or 2.")
 
         pauli_axes = ("X", "Y", "Z")
         pauli_strings = []
@@ -653,13 +607,9 @@ def build_pqf_observables(
                     ):
                         # Qiskit uses q=0 as the rightmost
                         # character in a Pauli string.
-                        pauli_string[
-                            num_qubits - qubit - 1
-                        ] = operator
+                        pauli_string[num_qubits - qubit - 1] = operator
 
-                    layer_strings.append(
-                        "".join(pauli_string)
-                    )
+                    layer_strings.append("".join(pauli_string))
 
             pauli_strings.extend(layer_strings)
             layer_sizes[weight] = len(layer_strings)
@@ -702,10 +652,7 @@ def build_pqf_observables(
             f"Unknown PQF observable: {config.observable!r}, Observable must be one of: {', '.join(ALLOWED_OBSERVABLES)}"
         )
 
-    observables = [
-        SparsePauliOp(pauli_string)
-        for pauli_string in pauli_strings
-    ]
+    observables = [SparsePauliOp(pauli_string) for pauli_string in pauli_strings]
 
     return PQFObservables(
         observables=observables,
@@ -734,14 +681,10 @@ def project_quantum_features(
     X = np.asarray(X, dtype=float)
 
     if X.ndim != 2:
-        raise ValueError(
-            "X must be a two-dimensional array."
-        )
+        raise ValueError("X must be a two-dimensional array.")
 
     if not observables:
-        raise ValueError(
-            "At least one observable is required."
-        )
+        raise ValueError("At least one observable is required.")
 
     num_samples = X.shape[0]
     num_observables = len(observables)
@@ -756,10 +699,7 @@ def project_quantum_features(
     if estimator is None:
         estimator = StatevectorEstimator()
 
-    observable_array = [
-        [observable]
-        for observable in observables
-    ]
+    observable_array = [[observable] for observable in observables]
 
     pub = (
         circuit,
@@ -795,8 +735,7 @@ def project_quantum_features(
 
     _vprint(
         verbose,
-        f"{dataset_name} projected shape: "
-        f"{projected_features.shape}",
+        f"{dataset_name} projected shape: " f"{projected_features.shape}",
     )
 
     return projected_features
@@ -899,21 +838,13 @@ def fit_and_evaluate_projected_classifier(
     # --------------------------------------------------
     # Probabilities and predictions
     # --------------------------------------------------
-    y_train_score = model.predict_proba(
-        X_train_projected
-    )[:, 1]
+    y_train_score = model.predict_proba(X_train_projected)[:, 1]
 
-    y_test_score = model.predict_proba(
-        X_test_projected
-    )[:, 1]
+    y_test_score = model.predict_proba(X_test_projected)[:, 1]
 
-    y_train_pred = (
-        y_train_score >= 0.5
-    ).astype(int)
+    y_train_pred = (y_train_score >= 0.5).astype(int)
 
-    y_test_pred = (
-        y_test_score >= 0.5
-    ).astype(int)
+    y_test_pred = (y_test_score >= 0.5).astype(int)
 
     # --------------------------------------------------
     # Accuracy
@@ -944,26 +875,11 @@ def fit_and_evaluate_projected_classifier(
     # --------------------------------------------------
     # PR-AUC
     # --------------------------------------------------
-    train_pr_auc = average_precision_score(
-        y_train_array,
-        y_train_score
-        )
-    test_pr_auc = average_precision_score(
-        y_test_array,
-        y_test_score
-        )
-    precision = precision_score(
-        y_test_array,
-        y_test_pred
-        )
-    recall = recall_score(
-        y_test_array,
-        y_test_pred
-        )
-    f1 = f1_score(
-        y_test_array,
-        y_test_pred
-        )
+    train_pr_auc = average_precision_score(y_train_array, y_train_score)
+    test_pr_auc = average_precision_score(y_test_array, y_test_score)
+    precision = precision_score(y_test_array, y_test_pred)
+    recall = recall_score(y_test_array, y_test_pred)
+    f1 = f1_score(y_test_array, y_test_pred)
 
     # --------------------------------------------------
     # Binary cross-entropy
@@ -992,16 +908,9 @@ def fit_and_evaluate_projected_classifier(
         }
     )
 
-    predictions["correct"] = (
-        predictions["true_label"]
-        == predictions["pred_label"]
-    )
+    predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
 
-    predictions = (
-        predictions
-        .sort_values("prob_label_1")
-        .reset_index(drop=True)
-    )
+    predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
 
     # --------------------------------------------------
     # Reporting

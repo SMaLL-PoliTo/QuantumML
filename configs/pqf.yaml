@@ -23,8 +23,17 @@ split:
   verbose: true
 
 classical:
-  model: logistic_regression
+  model: logistic_regression      # logistic_regression | xgboost
+  scaler: standard               # standard | minmax
+
+  # Logistic regression
   max_iter: 1000
+
+  # XGBoost (used only when model: xgboost)
+  xgb_n_estimators: 100
+  xgb_learning_rate: 0.05
+  xgb_max_depth: 3
+
   random_state: 42
   cv_folds: 5
   verbose: true
