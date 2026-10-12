@@ -190,11 +190,7 @@ def sample_dataset(
             random_state=random_state,
         )
 
-        sampled = (
-            pd.concat([df_0, df_1])
-            .sort_index()
-            .reset_index(drop=True)
-        )
+        sampled = pd.concat([df_0, df_1]).sort_index().reset_index(drop=True)
 
     elif sampling_mode == "material":
         material_table = (

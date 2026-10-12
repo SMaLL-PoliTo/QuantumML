@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import (
     ConfusionMatrixDisplay,
+    auc,
     confusion_matrix,
+    precision_recall_curve,
     roc_auc_score,
     roc_curve,
 )
@@ -171,9 +173,6 @@ def plot_roc_curve_from_rates(
 ):
     """
     Plot a ROC curve from already computed FPR, TPR, and AUC.
-
-    Use this for the quantum section, where the notebook already computes
-    false_positive_rate, true_positive_rate, and test_roc_auc.
     """
     fig, ax = plt.subplots(figsize=figsize)
 
@@ -199,6 +198,95 @@ def plot_roc_curve_from_rates(
     ax.set_ylim(0.0, 1.05)
     ax.grid(alpha=0.3)
     ax.legend(loc="lower right")
+    fig.tight_layout()
+
+    return fig, ax
+
+
+def plot_pr_curve_from_scores(
+    y_true,
+    y_score,
+    *,
+    model_label: str = "Classifier",
+    title: str = "Precision-Recall Curve",
+    baseline_label: str = "Random classifier",
+    figsize: tuple[float, float] = (6, 6),
+):
+    """
+    Compute and plot a precision-recall curve from true labels
+    and class-1 scores.
+
+    The baseline precision is the prevalence of the positive class.
+    """
+    precision, recall, _ = precision_recall_curve(
+        y_true,
+        y_score,
+    )
+
+    pr_auc = auc(
+        recall,
+        precision,
+    )
+
+    positive_prevalence = float(np.mean(np.asarray(y_true) == 1))
+
+    return plot_pr_curve_from_rates(
+        recall=recall,
+        precision=precision,
+        pr_auc=pr_auc,
+        baseline_precision=positive_prevalence,
+        model_label=model_label,
+        title=title,
+        baseline_label=baseline_label,
+        figsize=figsize,
+    )
+
+
+def plot_pr_curve_from_rates(
+    recall,
+    precision,
+    pr_auc: float,
+    *,
+    baseline_precision: float | None = None,
+    model_label: str = "Classifier",
+    title: str = "Precision-Recall Curve",
+    baseline_label: str = "Random classifier",
+    figsize: tuple[float, float] = (6, 6),
+):
+    """
+    Plot a precision-recall curve from already computed
+    recall, precision, and PR-AUC.
+
+    If baseline_precision is provided, plot the no-skill
+    baseline corresponding to the positive-class prevalence.
+    """
+    fig, ax = plt.subplots(figsize=figsize)
+
+    ax.plot(
+        recall,
+        precision,
+        linewidth=2,
+        label=f"{model_label} (PR-AUC = {pr_auc:.3f})",
+    )
+
+    if baseline_precision is not None:
+        ax.axhline(
+            baseline_precision,
+            linestyle="--",
+            linewidth=1,
+            label=(f"{baseline_label} " f"(precision = {baseline_precision:.3f})"),
+        )
+
+    ax.set_xlabel("Recall")
+    ax.set_ylabel("Precision")
+    ax.set_title(title)
+
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.05)
+
+    ax.grid(alpha=0.3)
+    ax.legend(loc="lower left")
+
     fig.tight_layout()
 
     return fig, ax

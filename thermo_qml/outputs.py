@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
+import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-import json
-import shutil
 
 import pandas as pd
 
@@ -51,6 +51,28 @@ def create_run_dir(
     return run_dir
 
 
+def _ensure_config_copy(
+    config_path: Path,
+    run_dir: Path,
+    *,
+    enabled: bool = True,
+) -> None:
+    """Ensure that the configuration used for the run is stored in run_dir."""
+    if not enabled:
+        return
+
+    config_path = Path(config_path)
+    run_dir = Path(run_dir)
+
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+
+    destination = run_dir / "config.yaml"
+
+    if not destination.exists():
+        shutil.copy2(config_path, destination)
+
+
 def save_json(data: dict, path: Path) -> None:
     path = Path(path)
 
@@ -64,15 +86,31 @@ def save_dataframe(df: pd.DataFrame, path: Path) -> None:
 
 
 def save_classical_results(
+    config: OutputConfig,
     classical_result,
     split_summary: pd.DataFrame,
-    run_dir: Path,
     *,
-    save_tables: bool = True,
+    run_dir: Path,
+    config_path: Path,
 ) -> None:
+    _ensure_config_copy(
+        config_path=config_path,
+        run_dir=run_dir,
+        enabled=config.save_config,
+    )
+
     metrics = {
-        "test_accuracy": classical_result.accuracy,
-        "test_roc_auc": classical_result.roc_auc,
+        "train_accuracy": classical_result.train_accuracy,
+        "train_bce": classical_result.train_bce,
+        "train_roc_auc": classical_result.train_roc_auc,
+        "train_pr_auc": classical_result.train_pr_auc,
+        "test_accuracy": classical_result.test_accuracy,
+        "test_bce": classical_result.test_bce,
+        "test_roc_auc": classical_result.test_roc_auc,
+        "test_pr_auc": classical_result.test_pr_auc,
+        "precision": classical_result.precision,
+        "recall": classical_result.recall,
+        "f1": classical_result.f1,
         "cv_roc_auc": classical_result.cv_auc.tolist(),
         "cv_roc_auc_mean": classical_result.cv_auc_mean,
         "cv_roc_auc_std": classical_result.cv_auc_std,
@@ -80,7 +118,7 @@ def save_classical_results(
 
     save_json(metrics, run_dir / "classical_metrics.json")
 
-    if save_tables:
+    if config.save_tables:
         save_dataframe(split_summary, run_dir / "split_summary.csv")
         save_dataframe(
             classical_result.predictions,
@@ -92,14 +130,52 @@ def save_classical_results(
         )
 
 
+def save_pqf_results(
+    config: OutputConfig,
+    pqf_result,
+    *,
+    run_dir: Path,
+    config_path: Path,
+) -> None:
+    """Save PQF metrics and prediction tables."""
+    _ensure_config_copy(
+        config_path=config_path,
+        run_dir=run_dir,
+        enabled=config.save_config,
+    )
+
+    metrics = {
+        "train_accuracy": pqf_result.train_accuracy,
+        "train_bce": pqf_result.train_bce,
+        "train_roc_auc": pqf_result.train_roc_auc,
+        "train_pr_auc": pqf_result.train_pr_auc,
+        "test_accuracy": pqf_result.test_accuracy,
+        "test_bce": pqf_result.test_bce,
+        "test_roc_auc": pqf_result.test_roc_auc,
+        "test_pr_auc": pqf_result.test_pr_auc,
+        "precision": pqf_result.precision,
+        "recall": pqf_result.recall,
+        "f1": pqf_result.f1,
+    }
+
+    save_json(
+        metrics,
+        run_dir / "pqf_metrics.json",
+    )
+
+    if config.save_tables:
+        save_dataframe(
+            pqf_result.predictions,
+            run_dir / "pqf_predictions.csv",
+        )
+
+
 def save_figure(
+    config: OutputConfig,
     fig,
     run_dir: Path,
     name: str,
-    *,
-    figure_format: str = "png",
-    dpi: int = 300,
 ) -> Path:
-    path = run_dir / f"{name}.{figure_format}"
-    fig.savefig(path, dpi=dpi, bbox_inches="tight")
+    path = run_dir / f"{name}.{config.figure_format}"
+    fig.savefig(path, dpi=config.dpi, bbox_inches="tight")
     return path

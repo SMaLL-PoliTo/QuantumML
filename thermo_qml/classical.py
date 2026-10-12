@@ -4,7 +4,16 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, classification_report, roc_auc_score
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    classification_report,
+    f1_score,
+    log_loss,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 from sklearn.model_selection import StratifiedGroupKFold, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -24,16 +33,31 @@ class ClassicalConfig:
 @dataclass(frozen=True)
 class ClassicalResult:
     model: Pipeline
-    y_pred: np.ndarray
-    y_score: np.ndarray
-    accuracy: float
-    roc_auc: float
+    y_test_pred: np.ndarray
+    y_test_score: np.ndarray
+    train_accuracy: float
+    train_bce: float
+    train_roc_auc: float
+    train_pr_auc: float
+    test_accuracy: float
+    test_bce: float
+    test_roc_auc: float
+    test_pr_auc: float
+    precision: float
+    recall: float
+    f1: float
     classification_report_text: str
     cv_auc: np.ndarray
     cv_auc_mean: float
     cv_auc_std: float
     coefficients: pd.DataFrame
     predictions: pd.DataFrame
+
+
+def _vprint(verbose: bool, *args, **kwargs) -> None:
+    """Print only when verbose=True."""
+    if verbose:
+        print(*args, **kwargs)
 
 
 def make_lr_model(config: ClassicalConfig) -> Pipeline:
@@ -77,15 +101,30 @@ def fit_classical_baseline(
     model = make_lr_model(config)
     model.fit(X_train, y_train)
 
-    y_pred = model.predict(X_test)
-    y_score = model.predict_proba(X_test)[:, 1]
+    y_train_pred = model.predict(X_train)
+    y_train_score = model.predict_proba(X_train)[:, 1]
 
-    accuracy = accuracy_score(y_test, y_pred)
-    roc_auc = roc_auc_score(y_test, y_score)
+    y_test_pred = model.predict(X_test)
+    y_test_score = model.predict_proba(X_test)[:, 1]
+
+    # Train metrics
+    train_accuracy = accuracy_score(y_train, y_train_pred)
+    train_bce = log_loss(y_train, y_train_score)
+    train_roc_auc = roc_auc_score(y_train, y_train_score)
+    train_pr_auc = average_precision_score(y_train, y_train_score)
+
+    # Test metrics
+    test_accuracy = accuracy_score(y_test, y_test_pred)
+    test_bce = log_loss(y_test, y_test_score)
+    test_roc_auc = roc_auc_score(y_test, y_test_score)
+    test_pr_auc = average_precision_score(y_test, y_test_score)
+    precision = precision_score(y_test, y_test_pred)
+    recall = recall_score(y_test, y_test_pred)
+    f1 = f1_score(y_test, y_test_pred)
 
     report_text = classification_report(
         y_test,
-        y_pred,
+        y_test_pred,
         target_names=["random (0)", "thermoelectric (1)"],
     )
 
@@ -123,30 +162,86 @@ def fit_classical_baseline(
         {
             "formula": formulas_test.values,
             "true_label": y_test.values,
-            "pred_label": y_pred,
-            "prob_label_1": y_score,
+            "pred_label": y_test_pred,
+            "prob_label_1": y_test_score,
         }
     )
     predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
     predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
 
-    if verbose:
-        print("\n--- CLASSICAL CLASSIFIER RESULTS ---")
-        print(f"Test accuracy: {accuracy:.4f}")
-        print(f"Test ROC-AUC:  {roc_auc:.4f}")
-        print("\nClassification report:")
-        print(report_text)
-        print("\nGrouped CV ROC-AUC on training set:")
-        print(np.round(cv_auc, 3))
-        print(f"Mean ± std: {cv_auc.mean():.3f} ± {cv_auc.std():.3f}")
+    _vprint(
+        config.verbose,
+        "\n--- PROJECTED QUANTUM FEATURE RESULTS ---",
+    )
+    _vprint(
+        config.verbose,
+        f"Training accuracy: {train_accuracy:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Training BCE:      {train_bce:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Training ROC-AUC:  {train_roc_auc:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Training PR-AUC:   {train_pr_auc:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test accuracy:     {test_accuracy:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test BCE:          {test_bce:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test ROC-AUC:      {test_roc_auc:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test PR-AUC:       {test_pr_auc:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        "\nClassification report:",
+    )
+    _vprint(
+        config.verbose,
+        report_text,
+    )
+    _vprint(
+        config.verbose,
+        "\nGrouped CV ROC-AUC on training set:",
+    )
+    _vprint(
+        config.verbose,
+        np.round(cv_auc, 3),
+    )
+    _vprint(
+        config.verbose,
+        f"Mean ± std: {cv_auc.mean():.3f} ± {cv_auc.std():.3f}",
+    )
 
     return ClassicalResult(
         model=model,
-        y_pred=y_pred,
-        y_score=y_score,
-        accuracy=accuracy,
-        roc_auc=roc_auc,
+        y_test_pred=y_test_pred,
+        y_test_score=y_test_score,
+        train_accuracy=train_accuracy,
+        train_bce=train_bce,
+        train_roc_auc=train_roc_auc,
+        train_pr_auc=train_pr_auc,
+        test_accuracy=test_accuracy,
+        test_bce=test_bce,
+        test_roc_auc=test_roc_auc,
+        test_pr_auc=test_pr_auc,
         classification_report_text=report_text,
+        precision=precision,
+        recall=recall,
+        f1=f1,
         cv_auc=cv_auc,
         cv_auc_mean=float(cv_auc.mean()),
         cv_auc_std=float(cv_auc.std()),

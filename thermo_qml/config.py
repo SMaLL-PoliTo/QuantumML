@@ -7,6 +7,7 @@ import yaml
 from thermo_qml.classical import ClassicalConfig
 from thermo_qml.data import DataConfig
 from thermo_qml.outputs import OutputConfig
+from thermo_qml.quantum.pqf import PQFConfig
 from thermo_qml.splits import SplitConfig
 
 
@@ -16,7 +17,7 @@ class ExperimentConfig:
     data: DataConfig
     split: SplitConfig
     classical: ClassicalConfig
-    quantum: ...
+    pqf: PQFConfig | None
     outputs: OutputConfig
 
 
@@ -106,6 +107,65 @@ def parse_classical_config(raw: dict) -> ClassicalConfig:
     )
 
 
+def parse_pqf_config(raw: dict) -> PQFConfig:
+    """Parse the PQF section of the experiment configuration."""
+    if "pqf" not in raw:
+        raise KeyError("PQF configuration requires a top-level 'pqf' section.")
+
+    pqf_config = raw["pqf"]
+
+    return PQFConfig(
+        encoding=pqf_config.get(
+            "encoding",
+            "amplitude",
+        ),
+        normalization_margin=float(
+            pqf_config.get(
+                "normalization_margin",
+                0.10,
+            )
+        ),
+        clip_normalized=bool(
+            pqf_config.get(
+                "clip_normalized",
+                True,
+            )
+        ),
+        observable=pqf_config.get(
+            "observable",
+            "pauli_expansion",
+        ),
+        max_pauli_weight=int(
+            pqf_config.get(
+                "max_pauli_weight",
+                2,
+            )
+        ),
+        projected_classical_model=pqf_config.get(
+            "projected_classical_model",
+            "logistic_regression",
+        ),
+        projected_max_iter=int(
+            pqf_config.get(
+                "projected_max_iter",
+                1000,
+            )
+        ),
+        random_state=int(
+            pqf_config.get(
+                "random_state",
+                42,
+            )
+        ),
+        verbose=bool(
+            pqf_config.get(
+                "verbose",
+                False,
+            )
+        ),
+    )
+
+
 def parse_output_config(raw: dict, config_path: Path) -> OutputConfig:
     output_config = raw.get("outputs", {})
 
@@ -127,9 +187,24 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
     config_path = Path(config_path)
     raw = load_yaml_config(config_path)
 
+    method = raw.get("method")
+
+    if method is None:
+        raise KeyError("Config file must contain a top-level 'method' field.")
+
+    if method not in {"pqf", "vqc", "lra_vqc"}:
+        raise ValueError(f"Unknown experiment method: {method!r}.")
+
+    pqf_config = None
+
+    if method == "pqf":
+        pqf_config = parse_pqf_config(raw)
+
     return ExperimentConfig(
+        method=method,
         data=parse_data_config(raw, config_path),
         split=parse_split_config(raw),
         classical=parse_classical_config(raw),
+        pqf=pqf_config,
         outputs=parse_output_config(raw, config_path),
     )
