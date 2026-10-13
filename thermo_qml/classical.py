@@ -82,7 +82,7 @@ def _make_scaler(config: ClassicalConfig):
         return StandardScaler()
 
     if config.scaler == "minmax":
-        return MinMaxScaler()
+        return MinMaxScaler(clip=True)
 
     raise ValueError(
         f"Unknown scaler: {config.scaler!r}. "
@@ -100,6 +100,13 @@ def make_classical_model(config: ClassicalConfig) -> Pipeline:
             random_state=config.random_state,
         )
 
+        pipeline = Pipeline(
+            [
+                ("scaler", scaler),
+                ("classifier", classifier),
+            ]
+        )
+
     elif config.model == "xgboost":
         if XGBClassifier is None:
             raise ImportError(
@@ -114,6 +121,13 @@ def make_classical_model(config: ClassicalConfig) -> Pipeline:
             learning_rate=config.xgb_learning_rate,
             max_depth=config.xgb_max_depth,
             random_state=config.random_state,
+            n_jobs=-1,
+        )
+
+        pipeline = Pipeline(
+            [
+                ("classifier", classifier),
+            ]
         )
 
     else:
@@ -122,12 +136,7 @@ def make_classical_model(config: ClassicalConfig) -> Pipeline:
             "Supported models are 'logistic_regression' and 'xgboost'."
         )
 
-    return Pipeline(
-        [
-            ("scaler", scaler),
-            ("classifier", classifier),
-        ]
-    )
+    return pipeline
 
 
 def make_lr_model(config: ClassicalConfig) -> Pipeline:

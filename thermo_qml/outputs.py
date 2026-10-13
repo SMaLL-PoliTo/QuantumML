@@ -23,16 +23,16 @@ class OutputConfig:
 def make_run_name(
     *,
     method: str,
-    sample_size: int,
+    feature_size: int,
 ) -> str:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    return f"{method}/{timestamp}_n{sample_size}"
+    return f"{method}/{timestamp}_Nf{feature_size}"
 
 
 def create_run_dir(
     config: OutputConfig,
     *,
-    n_samples: int,
+    feature_size: int,
     method: str,
 ) -> Path:
     root_dir = Path(config.root_dir)
@@ -41,7 +41,7 @@ def create_run_dir(
     run_name = config.run_name
     if run_name is None:
         run_name = make_run_name(
-            sample_size=n_samples,
+            feature_size=feature_size,
             method=method,
         )
 
