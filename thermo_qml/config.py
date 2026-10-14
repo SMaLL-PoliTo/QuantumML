@@ -6,6 +6,7 @@ import yaml
 
 from thermo_qml.classical import ClassicalConfig
 from thermo_qml.data import DataConfig
+from thermo_qml.feature_selection import FeatureSelectionConfig
 from thermo_qml.outputs import OutputConfig
 from thermo_qml.quantum.pqf import PQFConfig
 from thermo_qml.splits import SplitConfig
@@ -51,11 +52,25 @@ def load_yaml_config(config_path: str | Path) -> dict[str, Any]:
 
 
 def parse_data_config(raw: dict[str, Any], config_path: Path) -> DataConfig:
-    """Parses the data section of a YAML config as a DataConfig object."""
+    """Parse the data section of a YAML config as a DataConfig object."""
     if "data" not in raw:
         raise KeyError("Config file must contain a top-level 'data' section.")
 
     data_config = raw["data"]
+
+    fs_raw = data_config.get("feature_selection", {})
+
+    ranking_path = fs_raw.get("ranking_file")
+
+    feature_selection = FeatureSelectionConfig(
+        mode=fs_raw.get("mode", "all"),
+        n_features=int(fs_raw.get("n_features", 10)),
+        ranking_file=(
+            _resolve_path(ranking_path, config_path)
+            if ranking_path is not None
+            else None
+        ),
+    )
 
     return DataConfig(
         data_file=_resolve_path(data_config["data_file"], config_path),
@@ -63,30 +78,31 @@ def parse_data_config(raw: dict[str, Any], config_path: Path) -> DataConfig:
         formula_col=data_config.get("formula_col", "formula"),
         temperature_col=data_config.get("temperature_col", "temperature(K)"),
         resolve_label_conflicts=data_config.get(
-            "resolve_label_conflicts",
-            "keep_positive",
+            "resolve_label_conflicts", "keep_positive"
         ),
-        sampling_mode=data_config.get("sampling_mode", "row"),
         n_samples=int(data_config.get("n_samples", 1000)),
+        feature_selection=feature_selection,
         random_state=int(data_config.get("random_state", 42)),
         verbose=bool(data_config.get("verbose", False)),
     )
 
 
-def parse_split_config(raw: dict) -> SplitConfig:
-    """Parses the split section of a YAML config as a SplitConfig object."""
+def parse_split_config(raw: dict, config_path: Path) -> SplitConfig:
+    """Parse the split section of an experiment configuration."""
     if "split" not in raw:
         raise KeyError("Config file must contain a top-level 'split' section.")
 
-    split_config = raw.get("split", {})
+    split_config = raw["split"]
 
     return SplitConfig(
         method=split_config.get("method", "material"),
-        test_size=float(split_config.get("test_size", 0.30)),
-        random_state=int(split_config.get("random_state", 42)),
-        run_row_split_diagnostic=bool(
-            split_config.get("run_row_split_diagnostic", True)
+        mode=split_config.get("mode", "load"),
+        processed_dir=_resolve_path(
+            split_config.get("processed_dir", "../data/processed"),
+            config_path,
         ),
+        val_size=float(split_config.get("val_size", 0.30)),
+        random_state=int(split_config.get("random_state", 42)),
         verbose=bool(split_config.get("verbose", False)),
     )
 
@@ -105,6 +121,7 @@ def parse_classical_config(raw: dict) -> ClassicalConfig:
         xgb_n_estimators=int(classical_config.get("xgb_n_estimators", 100)),
         xgb_learning_rate=float(classical_config.get("xgb_learning_rate", 0.05)),
         xgb_max_depth=int(classical_config.get("xgb_max_depth", 3)),
+        run_shap=bool(classical_config.get("run_shap", False)),
         random_state=int(classical_config.get("random_state", 42)),
         cv_folds=int(classical_config.get("cv_folds", 5)),
         verbose=bool(classical_config.get("verbose", False)),
@@ -207,7 +224,7 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
     return ExperimentConfig(
         method=method,
         data=parse_data_config(raw, config_path),
-        split=parse_split_config(raw),
+        split=parse_split_config(raw, config_path),
         classical=parse_classical_config(raw),
         pqf=pqf_config,
         outputs=parse_output_config(raw, config_path),

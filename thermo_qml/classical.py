@@ -40,6 +40,9 @@ class ClassicalConfig:
     xgb_learning_rate: float = 0.05
     xgb_max_depth: int = 3
 
+    # SHAP
+    run_shap: bool = False
+
     random_state: int = 42
     cv_folds: int = 5
     verbose: bool = False
@@ -48,26 +51,52 @@ class ClassicalConfig:
 @dataclass(frozen=True)
 class ClassicalResult:
     model: Pipeline
+
+    # Predictions and scores
+    y_train_pred: np.ndarray
+    y_train_score: np.ndarray
+    y_val_pred: np.ndarray
+    y_val_score: np.ndarray
     y_test_pred: np.ndarray
     y_test_score: np.ndarray
+
+    # Training metrics
     train_accuracy: float
     train_bce: float
     train_roc_auc: float
     train_pr_auc: float
+
+    # Validation metrics
+    val_accuracy: float
+    val_bce: float
+    val_roc_auc: float
+    val_pr_auc: float
+
+    # Test metrics
     test_accuracy: float
     test_bce: float
     test_roc_auc: float
     test_pr_auc: float
+
+    # Additional classification metrics
     precision: float
     recall: float
     f1: float
     classification_report_text: str
+
+    # Cross-validation
     cv_auc: np.ndarray
     cv_auc_mean: float
     cv_auc_std: float
+
+    # Feature effects
     coefficients: pd.DataFrame | None
     feature_importances: pd.DataFrame | None
-    predictions: pd.DataFrame
+
+    # Per-sample predictions
+    predictions_train: pd.DataFrame
+    predictions_val: pd.DataFrame
+    predictions_test: pd.DataFrame
 
 
 def _vprint(verbose: bool, *args, **kwargs) -> None:
@@ -192,10 +221,13 @@ def _extract_feature_effects(
 
 def fit_classical_baseline(
     X_train: pd.DataFrame,
+    X_val: pd.DataFrame,
     X_test: pd.DataFrame,
     y_train: pd.Series,
+    y_val: pd.Series,
     y_test: pd.Series,
     formulas_train: pd.Series,
+    formulas_val: pd.Series,
     formulas_test: pd.Series,
     feature_cols: list[str],
     config: ClassicalConfig,
@@ -212,23 +244,34 @@ def fit_classical_baseline(
     model = make_classical_model(config)
     model.fit(X_train, y_train)
 
+    # Predictions and probabilities
     y_train_pred = model.predict(X_train)
     y_train_score = model.predict_proba(X_train)[:, 1]
+
+    y_val_pred = model.predict(X_val)
+    y_val_score = model.predict_proba(X_val)[:, 1]
 
     y_test_pred = model.predict(X_test)
     y_test_score = model.predict_proba(X_test)[:, 1]
 
-    # Train metrics
+    # Training metrics
     train_accuracy = accuracy_score(y_train, y_train_pred)
     train_bce = log_loss(y_train, y_train_score)
     train_roc_auc = roc_auc_score(y_train, y_train_score)
     train_pr_auc = average_precision_score(y_train, y_train_score)
+
+    # Validation metrics
+    val_accuracy = accuracy_score(y_val, y_val_pred)
+    val_bce = log_loss(y_val, y_val_score)
+    val_roc_auc = roc_auc_score(y_val, y_val_score)
+    val_pr_auc = average_precision_score(y_val, y_val_score)
 
     # Test metrics
     test_accuracy = accuracy_score(y_test, y_test_pred)
     test_bce = log_loss(y_test, y_test_score)
     test_roc_auc = roc_auc_score(y_test, y_test_score)
     test_pr_auc = average_precision_score(y_test, y_test_score)
+
     precision = precision_score(y_test, y_test_pred)
     recall = recall_score(y_test, y_test_pred)
     f1 = f1_score(y_test, y_test_pred)
@@ -260,16 +303,17 @@ def fit_classical_baseline(
         config=config,
     )
 
-    predictions = pd.DataFrame(
-        {
-            "formula": formulas_test.values,
-            "true_label": y_test.values,
-            "pred_label": y_test_pred,
-            "prob_label_1": y_test_score,
-        }
+    predictions_train = _make_predictions_table(
+        formulas_train, y_train, y_train_pred, y_train_score
     )
-    predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
-    predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
+
+    predictions_val = _make_predictions_table(
+        formulas_val, y_val, y_val_pred, y_val_score
+    )
+
+    predictions_test = _make_predictions_table(
+        formulas_test, y_test, y_test_pred, y_test_score
+    )
 
     _vprint(
         verbose,
@@ -281,6 +325,10 @@ def fit_classical_baseline(
     _vprint(verbose, f"Training BCE:      {train_bce:.4f}")
     _vprint(verbose, f"Training ROC-AUC:  {train_roc_auc:.4f}")
     _vprint(verbose, f"Training PR-AUC:   {train_pr_auc:.4f}")
+    _vprint(verbose, f"Validation accuracy: {val_accuracy:.4f}")
+    _vprint(verbose, f"Validation BCE:      {val_bce:.4f}")
+    _vprint(verbose, f"Validation ROC-AUC:  {val_roc_auc:.4f}")
+    _vprint(verbose, f"Validation PR-AUC:   {val_pr_auc:.4f}")
     _vprint(verbose, f"Test accuracy:     {test_accuracy:.4f}")
     _vprint(verbose, f"Test BCE:          {test_bce:.4f}")
     _vprint(verbose, f"Test ROC-AUC:      {test_roc_auc:.4f}")
@@ -296,24 +344,49 @@ def fit_classical_baseline(
 
     return ClassicalResult(
         model=model,
+        y_train_pred=y_train_pred,
+        y_train_score=y_train_score,
+        y_val_pred=y_val_pred,
+        y_val_score=y_val_score,
         y_test_pred=y_test_pred,
         y_test_score=y_test_score,
         train_accuracy=train_accuracy,
         train_bce=train_bce,
         train_roc_auc=train_roc_auc,
         train_pr_auc=train_pr_auc,
+        val_accuracy=val_accuracy,
+        val_bce=val_bce,
+        val_roc_auc=val_roc_auc,
+        val_pr_auc=val_pr_auc,
         test_accuracy=test_accuracy,
         test_bce=test_bce,
         test_roc_auc=test_roc_auc,
         test_pr_auc=test_pr_auc,
-        classification_report_text=report_text,
         precision=precision,
         recall=recall,
         f1=f1,
+        classification_report_text=report_text,
         cv_auc=cv_auc,
         cv_auc_mean=float(cv_auc.mean()),
         cv_auc_std=float(cv_auc.std()),
         coefficients=coefficients,
         feature_importances=feature_importances,
-        predictions=predictions,
+        predictions_train=predictions_train,
+        predictions_val=predictions_val,
+        predictions_test=predictions_test,
     )
+
+
+def _make_predictions_table(formulas, y_true, y_pred, y_score):
+    predictions = pd.DataFrame(
+        {
+            "formula": np.asarray(formulas),
+            "true_label": np.asarray(y_true),
+            "pred_label": np.asarray(y_pred),
+            "prob_label_1": np.asarray(y_score),
+        }
+    )
+
+    predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
+
+    return predictions.sort_values("prob_label_1").reset_index(drop=True)

@@ -1,29 +1,29 @@
 method: pqf
 
 data:
-  data_file: ../data/raw/thermo_gbdt_features.xlsx
-
+  data_file: ../data/raw/full_dataset.xlsx
   label_col: label
   formula_col: formula
   temperature_col: temperature(K)
-
   resolve_label_conflicts: keep_positive
-
-  sampling_mode: row
   n_samples: 1000
+  feature_selection:
+    mode: shap             # all | shap
+    n_features: 10
+    ranking_file: ../data/processed/shap_ranking.json
   random_state: 42
-
   verbose: true
 
 split:
   method: material
-  test_size: 0.30
+  mode: load                 # create | load
+  processed_dir: ../data/processed
+  val_size: 0.30
   random_state: 42
-  run_row_split_diagnostic: true
   verbose: true
 
 classical:
-  model: logistic_regression      # logistic_regression | xgboost
+  model: xgboost      # logistic_regression | xgboost
 
   # Logistic regression
   scaler: standard                # standard | minmax
@@ -34,12 +34,15 @@ classical:
   xgb_learning_rate: 0.05
   xgb_max_depth: 3
 
+  # SHAP
+  run_shap: false
+
   random_state: 42
   cv_folds: 5
   verbose: true
 
 pqf:
-  encoding: amplitude
+  encoding: dense_angle
 
   normalization_margin: 0.10
   clip_normalized: false

@@ -104,6 +104,10 @@ def save_classical_results(
         "train_bce": classical_result.train_bce,
         "train_roc_auc": classical_result.train_roc_auc,
         "train_pr_auc": classical_result.train_pr_auc,
+        "val_accuracy": classical_result.val_accuracy,
+        "val_bce": classical_result.val_bce,
+        "val_roc_auc": classical_result.val_roc_auc,
+        "val_pr_auc": classical_result.val_pr_auc,
         "test_accuracy": classical_result.test_accuracy,
         "test_bce": classical_result.test_bce,
         "test_roc_auc": classical_result.test_roc_auc,
@@ -121,8 +125,16 @@ def save_classical_results(
     if config.save_tables:
         save_dataframe(split_summary, run_dir / "split_summary.csv")
         save_dataframe(
-            classical_result.predictions,
-            run_dir / "classical_predictions.csv",
+            classical_result.predictions_train,
+            run_dir / "classical_predictions_train.csv",
+        )
+        save_dataframe(
+            classical_result.predictions_val,
+            run_dir / "classical_predictions_val.csv",
+        )
+        save_dataframe(
+            classical_result.predictions_test,
+            run_dir / "classical_predictions_test.csv",
         )
         if classical_result.coefficients is not None:
             save_dataframe(
@@ -140,6 +152,7 @@ def save_classical_results(
 def save_pqf_results(
     config: OutputConfig,
     pqf_result,
+    split_summary: pd.DataFrame,
     *,
     run_dir: Path,
     config_path: Path,
@@ -156,6 +169,10 @@ def save_pqf_results(
         "train_bce": pqf_result.train_bce,
         "train_roc_auc": pqf_result.train_roc_auc,
         "train_pr_auc": pqf_result.train_pr_auc,
+        "val_accuracy": pqf_result.val_accuracy,
+        "val_bce": pqf_result.val_bce,
+        "val_roc_auc": pqf_result.val_roc_auc,
+        "val_pr_auc": pqf_result.val_pr_auc,
         "test_accuracy": pqf_result.test_accuracy,
         "test_bce": pqf_result.test_bce,
         "test_roc_auc": pqf_result.test_roc_auc,
@@ -171,9 +188,18 @@ def save_pqf_results(
     )
 
     if config.save_tables:
+        save_dataframe(split_summary, run_dir / "split_summary.csv")
         save_dataframe(
-            pqf_result.predictions,
-            run_dir / "pqf_predictions.csv",
+            pqf_result.predictions_train,
+            run_dir / "classical_predictions_train.csv",
+        )
+        save_dataframe(
+            pqf_result.predictions_val,
+            run_dir / "classical_predictions_val.csv",
+        )
+        save_dataframe(
+            pqf_result.predictions_test,
+            run_dir / "classical_predictions_test.csv",
         )
 
 

@@ -87,6 +87,7 @@ class PQFEncoding:
     num_features: int
     num_qubits: int
     X_train_encoded: np.ndarray
+    X_val_encoded: np.ndarray
     X_test_encoded: np.ndarray
     amplitude_block: QuantumCircuit | None = None
 
@@ -101,22 +102,42 @@ class PQFObservables:
 @dataclass(frozen=True)
 class PQFResult:
     model: Pipeline
+
+    # Predictions and scores
     y_train_pred: np.ndarray
     y_train_score: np.ndarray
+    y_val_pred: np.ndarray
+    y_val_score: np.ndarray
     y_test_pred: np.ndarray
     y_test_score: np.ndarray
+
+    # Training metrics
     train_accuracy: float
     train_bce: float
     train_roc_auc: float
     train_pr_auc: float
+
+    # Validation metrics
+    val_accuracy: float
+    val_bce: float
+    val_roc_auc: float
+    val_pr_auc: float
+
+    # Test metrics
     test_accuracy: float
     test_bce: float
     test_roc_auc: float
     test_pr_auc: float
+
+    # Additional test metrics
     precision: float
     recall: float
     f1: float
-    predictions: pd.DataFrame
+
+    # Per-sample predictions
+    predictions_train: pd.DataFrame
+    predictions_val: pd.DataFrame
+    predictions_test: pd.DataFrame
 
 
 def _vprint(verbose: bool, *args, **kwargs) -> None:
@@ -127,11 +148,10 @@ def _vprint(verbose: bool, *args, **kwargs) -> None:
 
 def normalize_pqf_data(
     X_train,
+    X_val,
     X_test,
-    y_train,
-    y_test,
     config: PQFConfig,
-) -> tuple[np.ndarray, np.ndarray, ExpandedMinMaxScaler]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, ExpandedMinMaxScaler]:
     """
     Normalize PQF inputs using training-set bounds expanded on both sides.
 
@@ -139,40 +159,25 @@ def normalize_pqf_data(
     the original feature range is expanded by 10% below and 10% above.
     """
     X_train_array = np.asarray(X_train, dtype=float)
+    X_val_array = np.asarray(X_val, dtype=float)
     X_test_array = np.asarray(X_test, dtype=float)
-    y_train_array = np.asarray(y_train, dtype=float).reshape(-1)
-    y_test_array = np.asarray(y_test, dtype=float).reshape(-1)
 
-    if X_train_array.ndim != 2:
-        raise ValueError("X_train must be a two-dimensional array.")
-
-    if X_test_array.ndim != 2:
-        raise ValueError("X_test must be a two-dimensional array.")
-
-    if X_train_array.shape[1] != X_test_array.shape[1]:
-        raise ValueError("X_train and X_test must contain the same number of features.")
-
-    if y_train_array.shape[0] != X_train_array.shape[0]:
-        raise ValueError("X_train and y_train have incompatible dimensions.")
-
-    if y_test_array.shape[0] != X_test_array.shape[0]:
-        raise ValueError("X_test and y_test have incompatible dimensions.")
-
-    if not np.all(
-        np.isin(
-            y_train_array,
-            [0, 1],
-        )
+    for name, X in (
+        ("X_train", X_train_array),
+        ("X_val", X_val_array),
+        ("X_test", X_test_array),
     ):
-        raise ValueError("Training labels must be either 0 or 1.")
+        if X.ndim != 2:
+            raise ValueError(f"{name} must be a two-dimensional array.")
 
-    if not np.all(
-        np.isin(
-            y_test_array,
-            [0, 1],
-        )
-    ):
-        raise ValueError("Test labels must be either 0 or 1.")
+        if X.shape[1] != X_train_array.shape[1]:
+            raise ValueError(
+                f"{name} has {X.shape[1]} features, "
+                f"expected {X_train_array.shape[1]}."
+            )
+
+    if X_train_array.shape[0] == 0:
+        raise ValueError("Training data cannot be empty.")
 
     feature_min = np.min(X_train_array, axis=0)
     feature_max = np.max(X_train_array, axis=0)
@@ -191,9 +196,12 @@ def normalize_pqf_data(
 
     X_train_normalized = (X_train_array - expanded_min) / safe_expanded_range
 
+    X_val_normalized = (X_val_array - expanded_min) / safe_expanded_range
+
     X_test_normalized = (X_test_array - expanded_min) / safe_expanded_range
 
     n_train_outside = _count_values_outside_unit_interval(X_train_normalized)
+    n_val_outside = _count_values_outside_unit_interval(X_val_normalized)
     n_test_outside = _count_values_outside_unit_interval(X_test_normalized)
 
     _vprint(
@@ -206,16 +214,13 @@ def normalize_pqf_data(
     )
     _vprint(
         config.verbose,
-        f"Values outside [0, 1] in X_train_normalized: " f"{n_train_outside}",
-    )
-    _vprint(
-        config.verbose,
-        f"Values outside [0, 1] in X_test_normalized: " f"{n_test_outside}",
+        f"Values outside [0, 1] — train: {n_train_outside}, "
+        f"val: {n_val_outside}, test: {n_test_outside}",
     )
 
     if config.clip_normalized:
-        _vprint(config.verbose, "Clipping normalized values to [0, 1].")
         X_train_normalized = np.clip(X_train_normalized, 0.0, 1.0)
+        X_val_normalized = np.clip(X_val_normalized, 0.0, 1.0)
         X_test_normalized = np.clip(X_test_normalized, 0.0, 1.0)
 
     scaler = ExpandedMinMaxScaler(
@@ -227,7 +232,12 @@ def normalize_pqf_data(
         clip_normalized=config.clip_normalized,
     )
 
-    return X_train_normalized, X_test_normalized, scaler
+    return (
+        X_train_normalized,
+        X_val_normalized,
+        X_test_normalized,
+        scaler,
+    )
 
 
 def _count_values_outside_unit_interval(X) -> int:
@@ -238,6 +248,7 @@ def _count_values_outside_unit_interval(X) -> int:
 
 def build_pqf_encoder(
     X_train_normalized,
+    X_val_normalized,
     X_test_normalized,
     config: PQFConfig,
 ) -> PQFEncoding:
@@ -245,10 +256,19 @@ def build_pqf_encoder(
     Build the PQF quantum feature encoder and encode train/test inputs.
     """
     X_train_normalized = np.asarray(X_train_normalized, dtype=float)
+    X_val_normalized = np.asarray(X_val_normalized, dtype=float)
     X_test_normalized = np.asarray(X_test_normalized, dtype=float)
 
-    if X_train_normalized.ndim != 2 or X_test_normalized.ndim != 2:
-        raise ValueError("Normalized train and test inputs must be two-dimensional.")
+    for name, X in (
+        ("X_train", X_train_normalized),
+        ("X_val", X_val_normalized),
+        ("X_test", X_test_normalized),
+    ):
+        if X.ndim != 2:
+            raise ValueError(f"{name} must be two-dimensional.")
+
+        if X.shape[1] != X_train_normalized.shape[1]:
+            raise ValueError(f"{name} has an unexpected feature count.")
 
     num_features = X_train_normalized.shape[1]
 
@@ -272,6 +292,7 @@ def build_pqf_encoder(
             circuit.ry(feature_vector[q], q)
 
         X_train_encoded = X_train_normalized * np.pi
+        X_val_encoded = X_val_normalized * np.pi
         X_test_encoded = X_test_normalized * np.pi
 
     # --------------------------------------------------
@@ -303,6 +324,7 @@ def build_pqf_encoder(
         _add_ring_entanglement(circuit)
 
         X_train_encoded = X_train_normalized * np.pi
+        X_val_encoded = X_val_normalized * np.pi
         X_test_encoded = X_test_normalized * np.pi
 
     # --------------------------------------------------
@@ -329,6 +351,7 @@ def build_pqf_encoder(
         )
 
         X_train_encoded = X_train_normalized * angle_factors
+        X_val_encoded = X_val_normalized * angle_factors
         X_test_encoded = X_test_normalized * angle_factors
 
     # --------------------------------------------------
@@ -388,6 +411,7 @@ def build_pqf_encoder(
         )
 
         X_train_encoded = X_train_normalized * angle_factors
+        X_val_encoded = X_val_normalized * angle_factors
         X_test_encoded = X_test_normalized * angle_factors
 
     # --------------------------------------------------
@@ -423,11 +447,15 @@ def build_pqf_encoder(
         )
 
         X_train_encoded = _l2_normalize_rows(X_train_normalized)
-
+        X_val_encoded = _l2_normalize_rows(X_val_normalized)
         X_test_encoded = _l2_normalize_rows(X_test_normalized)
 
         train_encoded_norms = np.linalg.norm(
             X_train_encoded,
+            axis=1,
+        )
+        val_encoded_norms = np.linalg.norm(
+            X_val_encoded,
             axis=1,
         )
         test_encoded_norms = np.linalg.norm(
@@ -442,7 +470,10 @@ def build_pqf_encoder(
             raise RuntimeError(
                 "Amplitude-encoded training samples " "are not L2-normalized."
             )
-
+        if not np.allclose(val_encoded_norms, 1.0):
+            raise RuntimeError(
+                "Amplitude-encoded validation samples are not L2-normalized."
+            )
         if not np.allclose(
             test_encoded_norms,
             1.0,
@@ -499,6 +530,7 @@ def build_pqf_encoder(
         num_features=num_features,
         num_qubits=num_qubits,
         X_train_encoded=X_train_encoded,
+        X_val_encoded=X_val_encoded,
         X_test_encoded=X_test_encoded,
         amplitude_block=amplitude_block,
     )
@@ -794,12 +826,48 @@ def make_projected_classifier(
     )
 
 
+def _evaluate(model, X, y, formulas):
+    scores = model.predict_proba(X)[:, 1]
+    predictions = (scores >= 0.5).astype(int)
+
+    metrics = {
+        "accuracy": accuracy_score(y, predictions),
+        "bce": log_loss(y, scores, labels=[0, 1]),
+        "roc_auc": roc_auc_score(y, scores),
+        "pr_auc": average_precision_score(y, scores),
+    }
+
+    predictions_df = pd.DataFrame(
+        {
+            "formula": np.asarray(formulas),
+            "true_label": y,
+            "pred_label": predictions,
+            "prob_label_1": scores,
+        }
+    )
+
+    predictions_df["correct"] = (
+        predictions_df["true_label"] == predictions_df["pred_label"]
+    )
+
+    return (
+        predictions,
+        scores,
+        metrics,
+        predictions_df.sort_values("prob_label_1").reset_index(drop=True),
+    )
+
+
 def fit_and_evaluate_projected_classifier(
     model: Pipeline,
     X_train_projected,
+    X_val_projected,
     X_test_projected,
     y_train,
+    y_val,
     y_test,
+    formulas_train,
+    formulas_val,
     formulas_test,
     config: PQFConfig,
 ) -> PQFResult:
@@ -807,110 +875,30 @@ def fit_and_evaluate_projected_classifier(
     Fit the classical classifier on projected quantum features
     and evaluate it on training and test data.
     """
-    X_train_projected = np.asarray(
-        X_train_projected,
-        dtype=float,
-    )
-    X_test_projected = np.asarray(
-        X_test_projected,
-        dtype=float,
-    )
+    X_train_projected = np.asarray(X_train_projected, dtype=float)
+    X_val_projected = np.asarray(X_val_projected, dtype=float)
+    X_test_projected = np.asarray(X_test_projected, dtype=float)
 
-    y_train_array = np.asarray(
-        y_train,
-        dtype=int,
-    ).reshape(-1)
+    y_train = np.asarray(y_train, dtype=int).ravel()
+    y_val = np.asarray(y_val, dtype=int).ravel()
+    y_test = np.asarray(y_test, dtype=int).ravel()
 
-    y_test_array = np.asarray(
-        y_test,
-        dtype=int,
-    ).reshape(-1)
+    model.fit(X_train_projected, y_train)
 
-    formulas_test_array = np.asarray(
-        formulas_test,
+    # --------------------------------------------------
+    # Probabilities, predictions and metrics
+    # --------------------------------------------------
+    train_pred, train_score, train_metrics, train_df = _evaluate(
+        model, X_train_projected, y_train, formulas_train
     )
 
-    model.fit(
-        X_train_projected,
-        y_train_array,
+    val_pred, val_score, val_metrics, val_df = _evaluate(
+        model, X_val_projected, y_val, formulas_val
     )
 
-    # --------------------------------------------------
-    # Probabilities and predictions
-    # --------------------------------------------------
-    y_train_score = model.predict_proba(X_train_projected)[:, 1]
-
-    y_test_score = model.predict_proba(X_test_projected)[:, 1]
-
-    y_train_pred = (y_train_score >= 0.5).astype(int)
-
-    y_test_pred = (y_test_score >= 0.5).astype(int)
-
-    # --------------------------------------------------
-    # Accuracy
-    # --------------------------------------------------
-    train_accuracy = accuracy_score(
-        y_train_array,
-        y_train_pred,
+    test_pred, test_score, test_metrics, test_df = _evaluate(
+        model, X_test_projected, y_test, formulas_test
     )
-
-    test_accuracy = accuracy_score(
-        y_test_array,
-        y_test_pred,
-    )
-
-    # --------------------------------------------------
-    # ROC-AUC
-    # --------------------------------------------------
-    train_roc_auc = roc_auc_score(
-        y_train_array,
-        y_train_score,
-    )
-
-    test_roc_auc = roc_auc_score(
-        y_test_array,
-        y_test_score,
-    )
-
-    # --------------------------------------------------
-    # PR-AUC
-    # --------------------------------------------------
-    train_pr_auc = average_precision_score(y_train_array, y_train_score)
-    test_pr_auc = average_precision_score(y_test_array, y_test_score)
-    precision = precision_score(y_test_array, y_test_pred)
-    recall = recall_score(y_test_array, y_test_pred)
-    f1 = f1_score(y_test_array, y_test_pred)
-
-    # --------------------------------------------------
-    # Binary cross-entropy
-    # --------------------------------------------------
-    train_bce = log_loss(
-        y_train_array,
-        y_train_score,
-        labels=[0, 1],
-    )
-
-    test_bce = log_loss(
-        y_test_array,
-        y_test_score,
-        labels=[0, 1],
-    )
-
-    # --------------------------------------------------
-    # Per-sample test results
-    # --------------------------------------------------
-    predictions = pd.DataFrame(
-        {
-            "formula": formulas_test_array,
-            "true_label": y_test_array,
-            "pred_label": y_test_pred,
-            "prob_label_1": y_test_score,
-        }
-    )
-
-    predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
-
-    predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
 
     # --------------------------------------------------
     # Reporting
@@ -921,53 +909,77 @@ def fit_and_evaluate_projected_classifier(
     )
     _vprint(
         config.verbose,
-        f"Training accuracy: {train_accuracy:.4f}",
+        f"Training accuracy: {train_metrics['accuracy']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Training BCE:      {train_bce:.4f}",
+        f"Training BCE:      {train_metrics['bce']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Training ROC-AUC:  {train_roc_auc:.4f}",
+        f"Training ROC-AUC:  {train_metrics['roc_auc']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Training PR-AUC:   {train_pr_auc:.4f}",
+        f"Training PR-AUC:   {train_metrics['pr_auc']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Test accuracy:     {test_accuracy:.4f}",
+        f"Validation accuracy:     {val_metrics['accuracy']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Test BCE:          {test_bce:.4f}",
+        f"Validation BCE:          {val_metrics['bce']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Test ROC-AUC:      {test_roc_auc:.4f}",
+        f"Validation ROC-AUC:      {val_metrics['roc_auc']:.4f}",
     )
     _vprint(
         config.verbose,
-        f"Test PR-AUC:       {test_pr_auc:.4f}",
+        f"Validation PR-AUC:       {val_metrics['pr_auc']:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test accuracy:     {test_metrics['accuracy']:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test BCE:          {test_metrics['bce']:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test ROC-AUC:      {test_metrics['roc_auc']:.4f}",
+    )
+    _vprint(
+        config.verbose,
+        f"Test PR-AUC:       {test_metrics['pr_auc']:.4f}",
     )
 
     return PQFResult(
         model=model,
-        y_train_pred=y_train_pred,
-        y_train_score=y_train_score,
-        y_test_pred=y_test_pred,
-        y_test_score=y_test_score,
-        train_accuracy=float(train_accuracy),
-        train_bce=float(train_bce),
-        train_roc_auc=float(train_roc_auc),
-        train_pr_auc=float(train_pr_auc),
-        test_accuracy=float(test_accuracy),
-        test_bce=float(test_bce),
-        test_roc_auc=float(test_roc_auc),
-        test_pr_auc=float(test_pr_auc),
-        precision=float(precision),
-        recall=float(recall),
-        f1=float(f1),
-        predictions=predictions,
+        y_train_pred=train_pred,
+        y_train_score=train_score,
+        y_val_pred=val_pred,
+        y_val_score=val_score,
+        y_test_pred=test_pred,
+        y_test_score=test_score,
+        train_accuracy=float(train_metrics["accuracy"]),
+        train_bce=float(train_metrics["bce"]),
+        train_roc_auc=float(train_metrics["roc_auc"]),
+        train_pr_auc=float(train_metrics["pr_auc"]),
+        val_accuracy=float(val_metrics["accuracy"]),
+        val_bce=float(val_metrics["bce"]),
+        val_roc_auc=float(val_metrics["roc_auc"]),
+        val_pr_auc=float(val_metrics["pr_auc"]),
+        test_accuracy=float(test_metrics["accuracy"]),
+        test_bce=float(test_metrics["bce"]),
+        test_roc_auc=float(test_metrics["roc_auc"]),
+        test_pr_auc=float(test_metrics["pr_auc"]),
+        precision=float(precision_score(y_test, test_pred)),
+        recall=float(recall_score(y_test, test_pred)),
+        f1=float(f1_score(y_test, test_pred)),
+        predictions_train=train_df,
+        predictions_val=val_df,
+        predictions_test=test_df,
     )

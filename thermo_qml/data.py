@@ -1,11 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
+from thermo_qml.feature_selection import FeatureSelectionConfig
+
 ConflictPolicy = Literal["keep_positive", "raise"]
-SamplingMode = Literal["row", "material"]
 
 
 @dataclass(frozen=True)
@@ -15,8 +17,10 @@ class DataConfig:
     formula_col: str = "formula"
     temperature_col: str = "temperature(K)"
     resolve_label_conflicts: ConflictPolicy = "keep_positive"
-    sampling_mode: SamplingMode = "row"
     n_samples: int = 1000
+    feature_selection: FeatureSelectionConfig = field(
+        default_factory=FeatureSelectionConfig
+    )
     random_state: int = 42
     verbose: bool = False
 
@@ -24,6 +28,7 @@ class DataConfig:
 @dataclass(frozen=True)
 class FeatureData:
     df: pd.DataFrame
+    remaining_df: pd.DataFrame
     X: pd.DataFrame
     y: pd.Series
     formulas: pd.Series
@@ -158,93 +163,54 @@ def resolve_label_conflicts(
 
 def sample_dataset(
     df: pd.DataFrame,
-    sampling_mode: SamplingMode = "row",
     n_samples: int = 1000,
     random_state: int = 42,
     formula_col: str = "formula",
     label_col: str = "label",
     verbose: bool = False,
-) -> pd.DataFrame:
-    """Sample a balanced dataset either by row or by material formula."""
-    n_samples = min(n_samples, len(df))
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Randomly sample approximately equal numbers of observations
+    from both classes, without requiring all repetitions of
+    each material to be sampled.
 
-    n_0 = n_samples // 2
-    n_1 = n_samples - n_0
+    All observations of selected materials are excluded
+    from the remaining test dataset.
+    """
+    n_class0 = n_samples // 2
+    n_class1 = n_samples - n_class0
 
-    if sampling_mode == "row":
-        available_0 = int((df[label_col] == 0).sum())
-        available_1 = int((df[label_col] == 1).sum())
-
-        if n_0 > available_0 or n_1 > available_1:
-            raise ValueError(
-                f"Requested {n_0} rows of class 0 and {n_1} rows of class 1, "
-                f"but only {available_0} and {available_1} are available."
-            )
-
-        df_0 = df[df[label_col] == 0].sample(
-            n=n_0,
-            random_state=random_state,
-        )
-        df_1 = df[df[label_col] == 1].sample(
-            n=n_1,
-            random_state=random_state,
-        )
-
-        sampled = pd.concat([df_0, df_1]).sort_index().reset_index(drop=True)
-
-    elif sampling_mode == "material":
-        material_table = (
-            df[[formula_col, label_col]].drop_duplicates().reset_index(drop=True)
-        )
-
-        mat_0 = material_table[material_table[label_col] == 0]
-        mat_1 = material_table[material_table[label_col] == 1]
-
-        if n_0 > len(mat_0) or n_1 > len(mat_1):
-            raise ValueError(
-                f"Requested {n_0} formulas of class 0 and {n_1} formulas "
-                f"of class 1, but only {len(mat_0)} and {len(mat_1)} "
-                "are available."
-            )
-
-        formulas_0 = set(mat_0.sample(n=n_0, random_state=random_state)[formula_col])
-        formulas_1 = set(mat_1.sample(n=n_1, random_state=random_state)[formula_col])
-
-        selected_formulas = formulas_0 | formulas_1
-
-        sampled = (
-            df[df[formula_col].isin(selected_formulas)]
-            .sort_index()
-            .reset_index(drop=True)
-        )
-
-    else:
-        raise ValueError("sampling_mode must be either 'row' or 'material'.")
-
-    _vprint(verbose, "\n" + "=" * 80)
-    _vprint(verbose, f"Sampling mode: {sampling_mode}")
-    _vprint(
-        verbose,
-        f"Dataset to analyze: {sampled.shape[0]} rows x " f"{sampled.shape[1]} columns",
+    # Sample individual observations
+    sampled_0 = df[df[label_col] == 0].sample(
+        n=n_class0,
+        random_state=random_state,
     )
-    _vprint(
-        verbose,
-        f"Unique formulas in sampled dataset: {sampled[formula_col].nunique()}",
+
+    sampled_1 = df[df[label_col] == 1].sample(
+        n=n_class1,
+        random_state=random_state,
     )
-    _vprint(verbose, "\nRows per class:")
-    if verbose:
-        print(sampled[label_col].value_counts().sort_index())
 
-    _vprint(verbose, "\nUnique formulas per class:")
-    if verbose:
-        print(
-            sampled[[formula_col, label_col]]
-            .drop_duplicates()
-            .groupby(label_col)[formula_col]
-            .nunique()
-        )
+    sampled_df = pd.concat([sampled_0, sampled_1]).sample(
+        frac=1,
+        random_state=random_state,
+    )
 
-    return sampled
+    # Identify all materials represented in the development set
+    selected_formulas = set(sampled_df[formula_col])
+
+    # Exclude every repetition of these materials from testing
+    remaining_df = df.loc[~df[formula_col].isin(selected_formulas)].copy()
+
+    if verbose:
+        print("Development observations:", len(sampled_df))
+        print("Development materials:", sampled_df[formula_col].nunique())
+        print("Remaining test observations:", len(remaining_df))
+        print("Remaining test materials:", remaining_df[formula_col].nunique())
+        print("\nDevelopment class balance:")
+        print(sampled_df[label_col].value_counts().sort_index())
+
+    return sampled_df, remaining_df
 
 
 def make_feature_data(config: DataConfig, verbose: bool | None = None) -> FeatureData:
@@ -283,9 +249,8 @@ def make_feature_data(config: DataConfig, verbose: bool | None = None) -> Featur
         f"Unique formulas after cleaning: " f"{clean_df[config.formula_col].nunique()}",
     )
 
-    sampled_df = sample_dataset(
+    sampled_df, remaining_df = sample_dataset(
         clean_df,
-        sampling_mode=config.sampling_mode,
         n_samples=config.n_samples,
         random_state=config.random_state,
         formula_col=config.formula_col,
@@ -323,20 +288,9 @@ def make_feature_data(config: DataConfig, verbose: bool | None = None) -> Featur
         f"{config.temperature_col in feature_cols}",
     )
 
-    # if (
-    #     verbose
-    #     and len(feature_cols) == 145
-    #     and config.temperature_col in feature_cols
-    # ):
-    #     print(
-    #         "WARNING: the file contains 145 total input features including "
-    #         "temperature, therefore 144 composition features + T. "
-    #         "Energy-GNoME may instead describe 145 composition features + T "
-    #         "= 146 inputs. This should be clarified."
-    #     )
-
     return FeatureData(
         df=sampled_df,
+        remaining_df=remaining_df,
         X=X,
         y=y,
         formulas=formulas,
