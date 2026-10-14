@@ -194,6 +194,7 @@ def make_split_data(
         formulas_train=formulas_train,
         formulas_val=formulas_val,
         formulas_test=formulas_test,
+        feature_cols=feature_cols,
         split_summary=split_summary,
     )
 

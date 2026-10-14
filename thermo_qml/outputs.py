@@ -191,15 +191,15 @@ def save_pqf_results(
         save_dataframe(split_summary, run_dir / "split_summary.csv")
         save_dataframe(
             pqf_result.predictions_train,
-            run_dir / "classical_predictions_train.csv",
+            run_dir / "pqf_predictions_train.csv",
         )
         save_dataframe(
             pqf_result.predictions_val,
-            run_dir / "classical_predictions_val.csv",
+            run_dir / "pqf_predictions_val.csv",
         )
         save_dataframe(
             pqf_result.predictions_test,
-            run_dir / "classical_predictions_test.csv",
+            run_dir / "pqf_predictions_test.csv",
         )
 
 

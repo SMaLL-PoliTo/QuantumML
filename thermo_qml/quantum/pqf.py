@@ -29,6 +29,14 @@ from sklearn.metrics import (
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from thermo_qml.quantum.common import (
+    ExpandedMinMaxScaler,
+    add_ring_entanglement,
+    l2_normalize_rows,
+    make_z_observable,
+    normalize_quantum_data,
+)
+
 EncodingType = Literal[
     "angle",  # Angle encoding: # qubits = # features
     "zz",  # ZZ feature map: # qubits = # features
@@ -73,16 +81,6 @@ class PQFConfig:
 
     projection_n_jobs: int = 1
     projection_chunk_size: int = 128
-
-
-@dataclass(frozen=True)
-class ExpandedMinMaxScaler:
-    feature_min: np.ndarray
-    feature_max: np.ndarray
-    expanded_min: np.ndarray
-    expanded_max: np.ndarray
-    safe_expanded_range: np.ndarray
-    clip_normalized: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,99 +154,15 @@ def normalize_pqf_data(
     X_val,
     X_test,
     config: PQFConfig,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, ExpandedMinMaxScaler]:
-    """
-    Normalize PQF inputs using training-set bounds expanded on both sides.
-
-    The default config.normalization_margin=0.10 reproduces the notebook logic:
-    the original feature range is expanded by 10% below and 10% above.
-    """
-    X_train_array = np.asarray(X_train, dtype=float)
-    X_val_array = np.asarray(X_val, dtype=float)
-    X_test_array = np.asarray(X_test, dtype=float)
-
-    for name, X in (
-        ("X_train", X_train_array),
-        ("X_val", X_val_array),
-        ("X_test", X_test_array),
-    ):
-        if X.ndim != 2:
-            raise ValueError(f"{name} must be a two-dimensional array.")
-
-        if X.shape[1] != X_train_array.shape[1]:
-            raise ValueError(
-                f"{name} has {X.shape[1]} features, "
-                f"expected {X_train_array.shape[1]}."
-            )
-
-    if X_train_array.shape[0] == 0:
-        raise ValueError("Training data cannot be empty.")
-
-    feature_min = np.min(X_train_array, axis=0)
-    feature_max = np.max(X_train_array, axis=0)
-
-    feature_range = feature_max - feature_min
-
-    expanded_min = feature_min - config.normalization_margin * feature_range
-    expanded_max = feature_max + config.normalization_margin * feature_range
-    expanded_range = expanded_max - expanded_min
-
-    safe_expanded_range = np.where(
-        np.isclose(expanded_range, 0.0),
-        1.0,
-        expanded_range,
+):
+    return normalize_quantum_data(
+        X_train,
+        X_val,
+        X_test,
+        margin=config.normalization_margin,
+        clip=config.clip_normalized,
+        verbose=config.verbose,
     )
-
-    X_train_normalized = (X_train_array - expanded_min) / safe_expanded_range
-
-    X_val_normalized = (X_val_array - expanded_min) / safe_expanded_range
-
-    X_test_normalized = (X_test_array - expanded_min) / safe_expanded_range
-
-    n_train_outside = _count_values_outside_unit_interval(X_train_normalized)
-    n_val_outside = _count_values_outside_unit_interval(X_val_normalized)
-    n_test_outside = _count_values_outside_unit_interval(X_test_normalized)
-
-    _vprint(
-        config.verbose,
-        "\n=== PQF NORMALIZATION ===",
-    )
-    _vprint(
-        config.verbose,
-        f"Normalization margin: {config.normalization_margin:.2f}",
-    )
-    _vprint(
-        config.verbose,
-        f"Values outside [0, 1] — train: {n_train_outside}, "
-        f"val: {n_val_outside}, test: {n_test_outside}",
-    )
-
-    if config.clip_normalized:
-        X_train_normalized = np.clip(X_train_normalized, 0.0, 1.0)
-        X_val_normalized = np.clip(X_val_normalized, 0.0, 1.0)
-        X_test_normalized = np.clip(X_test_normalized, 0.0, 1.0)
-
-    scaler = ExpandedMinMaxScaler(
-        feature_min=feature_min,
-        feature_max=feature_max,
-        expanded_min=expanded_min,
-        expanded_max=expanded_max,
-        safe_expanded_range=safe_expanded_range,
-        clip_normalized=config.clip_normalized,
-    )
-
-    return (
-        X_train_normalized,
-        X_val_normalized,
-        X_test_normalized,
-        scaler,
-    )
-
-
-def _count_values_outside_unit_interval(X) -> int:
-    """Count normalized values outside [0, 1]."""
-    X = np.asarray(X, dtype=float)
-    return int(np.sum((X < 0.0) | (X > 1.0)))
 
 
 def build_pqf_encoder(
@@ -326,7 +240,7 @@ def build_pqf_encoder(
 
         circuit.compose(zz_map, inplace=True)
 
-        _add_ring_entanglement(circuit)
+        add_ring_entanglement(circuit)
 
         X_train_encoded = X_train_normalized * np.pi
         X_val_encoded = X_val_normalized * np.pi
@@ -408,7 +322,7 @@ def build_pqf_encoder(
 
         circuit.compose(zz_map_second, inplace=True)
 
-        _add_ring_entanglement(circuit)
+        add_ring_entanglement(circuit)
 
         angle_factors = np.tile(
             [np.pi, np.pi],
@@ -451,9 +365,9 @@ def build_pqf_encoder(
             inplace=True,
         )
 
-        X_train_encoded = _l2_normalize_rows(X_train_normalized)
-        X_val_encoded = _l2_normalize_rows(X_val_normalized)
-        X_test_encoded = _l2_normalize_rows(X_test_normalized)
+        X_train_encoded = l2_normalize_rows(X_train_normalized)
+        X_val_encoded = l2_normalize_rows(X_val_normalized)
+        X_test_encoded = l2_normalize_rows(X_test_normalized)
 
         train_encoded_norms = np.linalg.norm(
             X_train_encoded,
@@ -541,36 +455,6 @@ def build_pqf_encoder(
     )
 
 
-def _add_ring_entanglement(circuit: QuantumCircuit) -> None:
-    """
-    Produce an additional CNOT entanglement pattern.
-    """
-    num_qubits = circuit.num_qubits
-
-    if num_qubits == 2:
-        circuit.cx(0, 1)
-
-    elif num_qubits > 2:
-        for q in range(num_qubits):
-            circuit.cx(q, (q + 1) % num_qubits)
-
-
-def _l2_normalize_rows(X: np.ndarray) -> np.ndarray:
-    """L2-normalize rows for amplitude encoding."""
-    X = np.asarray(X, dtype=float)
-
-    norms = np.linalg.norm(
-        X,
-        axis=1,
-        keepdims=True,
-    )
-
-    if np.any(np.isclose(norms, 0.0)):
-        raise ValueError("Amplitude encoding cannot be applied to a zero-norm sample.")
-
-    return X / norms
-
-
 def build_pqf_observables(
     num_qubits: int,
     config: PQFConfig,
@@ -597,7 +481,7 @@ def build_pqf_observables(
     )
 
     if config.observable == "last_z":
-        pauli_strings = ["I" * (num_qubits - 1) + "Z"]
+        pauli_strings = make_z_observable(num_qubits, "last_z")
         layer_sizes = {}
 
         _vprint(
@@ -606,7 +490,7 @@ def build_pqf_observables(
         )
 
     elif config.observable == "all_z":
-        pauli_strings = ["Z" * num_qubits]
+        pauli_strings = make_z_observable(num_qubits, "all_z")
         layer_sizes = {}
 
         _vprint(

@@ -17,9 +17,9 @@ class ExperimentConfig:
     method: str
     data: DataConfig
     split: SplitConfig
-    classical: ClassicalConfig
-    pqf: PQFConfig | None
     outputs: OutputConfig
+    classical: ClassicalConfig | None = None
+    pqf: PQFConfig | None = None
 
 
 def _resolve_path(path_value: str | Path, config_path: Path) -> Path:
@@ -215,10 +215,14 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
     if method is None:
         raise KeyError("Config file must contain a top-level 'method' field.")
 
-    if method not in {"pqf", "vqc", "lra_vqc"}:
+    if method not in {"classical", "pqf", "vqc", "lra_vqc"}:
         raise ValueError(f"Unknown experiment method: {method!r}.")
 
+    classical_config = None
     pqf_config = None
+
+    if method == "classical":
+        classical_config = parse_classical_config(raw)
 
     if method == "pqf":
         pqf_config = parse_pqf_config(raw)
@@ -227,7 +231,7 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
         method=method,
         data=parse_data_config(raw, config_path),
         split=parse_split_config(raw, config_path),
-        classical=parse_classical_config(raw),
-        pqf=pqf_config,
         outputs=parse_output_config(raw, config_path),
+        classical=classical_config,
+        pqf=pqf_config,
     )
