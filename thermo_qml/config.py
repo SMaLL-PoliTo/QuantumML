@@ -184,6 +184,8 @@ def parse_pqf_config(raw: dict) -> PQFConfig:
                 False,
             )
         ),
+        projection_n_jobs=int(pqf_config.get("projection_n_jobs", 1)),
+        projection_chunk_size=int(pqf_config.get("projection_chunk_size", 128)),
     )
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from itertools import combinations, product
 from math import ceil, comb, log2
@@ -7,10 +8,11 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 from qiskit.circuit import ParameterVector, QuantumCircuit
 from qiskit.circuit.library import zz_feature_map
 from qiskit.primitives import StatevectorEstimator
-from qiskit.quantum_info import SparsePauliOp
+from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit_machine_learning.circuit.library import raw_feature_vector
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -68,6 +70,9 @@ class PQFConfig:
 
     random_state: int = 42
     verbose: bool = False
+
+    projection_n_jobs: int = 1
+    projection_chunk_size: int = 128
 
 
 @dataclass(frozen=True)
@@ -693,7 +698,7 @@ def build_pqf_observables(
     )
 
 
-def project_quantum_features(
+def project_quantum_features_reference(
     X,
     *,
     circuit: QuantumCircuit,
@@ -771,6 +776,115 @@ def project_quantum_features(
     )
 
     return projected_features
+
+
+def _project_statevector_chunk(
+    X_chunk: np.ndarray,
+    circuit: QuantumCircuit,
+    observables: list[SparsePauliOp],
+    encoding: EncodingType | None,
+) -> np.ndarray:
+    """Project a chunk; construct each sample's state exactly once."""
+    values = np.empty((len(X_chunk), len(observables)), dtype=float)
+    amplitude = encoding == "amplitude"
+    dimension = 1 << circuit.num_qubits
+
+    for i, x in enumerate(X_chunk):
+        if amplitude:
+            # raw_feature_vector encodes normalized real inputs, zero-padded
+            # to 2**num_qubits; no circuit simulation is necessary.
+            state_data = np.zeros(dimension, dtype=complex)
+            state_data[: len(x)] = x
+            state = Statevector(state_data)
+        else:
+            bound = circuit.assign_parameters(x, inplace=False)
+            state = Statevector.from_instruction(bound)
+
+        for j, observable in enumerate(observables):
+            values[i, j] = float(np.real(state.expectation_value(observable)))
+
+    return values
+
+
+def project_quantum_features(
+    X,
+    *,
+    circuit: QuantumCircuit,
+    observables: list[SparsePauliOp],
+    estimator: StatevectorEstimator | None = None,
+    verbose: bool = False,
+    dataset_name: str = "X",
+    encoding: EncodingType | None = None,
+    n_jobs: int = 1,
+    chunk_size: int = 128,
+) -> np.ndarray:
+    """Project samples to Pauli expectations, reusing one state per sample.
+
+    Set encoding='amplitude' ONLY when X contains L2-normalized amplitude
+    vectors built by build_pqf_encoder. Otherwise the circuit is simulated.
+    Sample chunks are independently processed with joblib processes.
+
+    The optional estimator argument is accepted for backward compatibility,
+    but is not used. Use project_quantum_features_reference to compare against
+    StatevectorEstimator's original broadcast implementation.
+    """
+    X = np.asarray(X, dtype=float)
+    if X.ndim != 2:
+        raise ValueError("X must be a two-dimensional array.")
+    if not observables:
+        raise ValueError("At least one observable is required.")
+    if X.shape[1] != circuit.num_parameters:
+        raise ValueError(
+            f"X contains {X.shape[1]} parameters per sample, "
+            f"but the circuit expects {circuit.num_parameters}."
+        )
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive.")
+    if n_jobs == 0:
+        raise ValueError("n_jobs must not be zero.")
+    if encoding is not None and encoding not in (
+        "angle",
+        "zz",
+        "dense_angle",
+        "dense_zz",
+        "amplitude",
+    ):
+        raise ValueError(f"Unsupported encoding: {encoding!r}")
+    if any(op.num_qubits != circuit.num_qubits for op in observables):
+        raise ValueError("Observable qubit count does not match the circuit.")
+    if estimator is not None:
+        warnings.warn(
+            "The estimator argument is deprecated and ignored by the optimized "
+            "projection; use project_quantum_features_reference for the "
+            "original estimator calculation.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+    if encoding == "amplitude":
+        if X.shape[1] > (1 << circuit.num_qubits):
+            raise ValueError("Amplitude input exceeds the statevector dimension.")
+        if not np.allclose(np.linalg.norm(X, axis=1), 1.0, atol=1e-10):
+            raise ValueError("Amplitude inputs must be L2-normalized.")
+
+    if not len(X):
+        return np.empty((0, len(observables)), dtype=float)
+
+    chunks = [X[i : i + chunk_size] for i in range(0, len(X), chunk_size)]
+    if n_jobs == 1:
+        results = [
+            _project_statevector_chunk(chunk, circuit, observables, encoding)
+            for chunk in chunks
+        ]
+    else:
+        results = Parallel(n_jobs=n_jobs, backend="loky")(
+            delayed(_project_statevector_chunk)(chunk, circuit, observables, encoding)
+            for chunk in chunks
+        )
+
+    projected = np.concatenate(results, axis=0)
+    _vprint(verbose, f"{dataset_name} encoded shape: {X.shape}")
+    _vprint(verbose, f"{dataset_name} projected shape: {projected.shape}")
+    return projected
 
 
 def make_projected_classifier(

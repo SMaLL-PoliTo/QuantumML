@@ -1,12 +1,11 @@
 import json
-from pathlib import Path
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 import shap
-
 from sklearn.pipeline import Pipeline
 
 
@@ -37,24 +36,21 @@ def compute_shap_ranking(
         shap_values = shap_values[:, :, 1]
 
     if shap_values.shape != X_train.shape:
-        raise ValueError(
-            f"Unexpected SHAP shape: {shap_values.shape}"
-        )
+        raise ValueError(f"Unexpected SHAP shape: {shap_values.shape}")
 
     importance = np.abs(shap_values).mean(axis=0)
 
-    ranking = pd.DataFrame({
-        "feature": X_train.columns,
-        "importance": importance,
-    })
-
-    ranking = (
-        ranking.sort_values(
-            ["importance", "feature"],
-            ascending=[False, True],
-        )
-        .reset_index(drop=True)
+    ranking = pd.DataFrame(
+        {
+            "feature": X_train.columns,
+            "importance": importance,
+        }
     )
+
+    ranking = ranking.sort_values(
+        ["importance", "feature"],
+        ascending=[False, True],
+    ).reset_index(drop=True)
 
     ranking.insert(0, "rank", np.arange(1, len(ranking) + 1))
 
@@ -96,27 +92,20 @@ def select_features(
         if config.ranking_file is None:
             raise ValueError("SHAP ranking file not specified.")
 
-        with Path(config.ranking_file).open(
-            "r", encoding="utf-8"
-        ) as f:
+        with Path(config.ranking_file).open("r", encoding="utf-8") as f:
             ranking = json.load(f)
 
-        ranked_cols = [
-            item["feature"]
-            for item in ranking["ranked_features"]
-        ]
+        ranked_cols = [item["feature"] for item in ranking["ranked_features"]]
 
         if not 1 <= config.n_features <= len(ranked_cols):
             raise ValueError("Invalid number of selected features.")
 
-        selected_cols = ranked_cols[:config.n_features]
+        selected_cols = ranked_cols[: config.n_features]
 
         missing = set(selected_cols) - set(split.X_train.columns)
 
         if missing:
-            raise ValueError(
-                f"Features missing from dataset: {sorted(missing)}"
-            )
+            raise ValueError(f"Features missing from dataset: {sorted(missing)}")
 
     else:
         raise ValueError(f"Unknown feature selection: {config.mode}")
