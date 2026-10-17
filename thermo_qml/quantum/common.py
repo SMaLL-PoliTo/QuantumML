@@ -1,11 +1,9 @@
-
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal, LiteralString
 
 import numpy as np
-
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
@@ -31,10 +29,7 @@ class ExpandedMinMaxScaler:
                 f"expected {len(self.feature_min)}."
             )
 
-        result = (
-            (X - self.expanded_min)
-            / self.safe_expanded_range
-        )
+        result = (X - self.expanded_min) / self.safe_expanded_range
 
         if self.clip_normalized:
             result = np.clip(result, 0.0, 1.0)
@@ -66,10 +61,7 @@ def normalize_quantum_data(
     if margin < 0:
         raise ValueError("margin must be non-negative.")
 
-    arrays = [
-        np.asarray(X, dtype=float)
-        for X in (X_train, X_val, X_test)
-    ]
+    arrays = [np.asarray(X, dtype=float) for X in (X_train, X_val, X_test)]
 
     train, val, test = arrays
 
@@ -130,9 +122,7 @@ def l2_normalize_rows(X) -> np.ndarray:
     norms = np.linalg.norm(X, axis=1, keepdims=True)
 
     if np.any(np.isclose(norms, 0.0)):
-        raise ValueError(
-            "Amplitude encoding requires nonzero row norms."
-        )
+        raise ValueError("Amplitude encoding requires nonzero row norms.")
 
     return X / norms
 

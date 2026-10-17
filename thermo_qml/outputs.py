@@ -149,57 +149,25 @@ def save_classical_results(
             )
 
 
-def save_pqf_results(
+def save_pqf_evaluation(
     config: OutputConfig,
-    pqf_result,
-    split_summary: pd.DataFrame,
+    evaluation,
     *,
     run_dir: Path,
     config_path: Path,
 ) -> None:
-    """Save PQF metrics and prediction tables."""
-    _ensure_config_copy(
-        config_path=config_path,
-        run_dir=run_dir,
-        enabled=config.save_config,
-    )
-
-    metrics = {
-        "train_accuracy": pqf_result.train_accuracy,
-        "train_bce": pqf_result.train_bce,
-        "train_roc_auc": pqf_result.train_roc_auc,
-        "train_pr_auc": pqf_result.train_pr_auc,
-        "val_accuracy": pqf_result.val_accuracy,
-        "val_bce": pqf_result.val_bce,
-        "val_roc_auc": pqf_result.val_roc_auc,
-        "val_pr_auc": pqf_result.val_pr_auc,
-        "test_accuracy": pqf_result.test_accuracy,
-        "test_bce": pqf_result.test_bce,
-        "test_roc_auc": pqf_result.test_roc_auc,
-        "test_pr_auc": pqf_result.test_pr_auc,
-        "precision": pqf_result.precision,
-        "recall": pqf_result.recall,
-        "f1": pqf_result.f1,
-    }
-
-    save_json(
-        metrics,
-        run_dir / "pqf_metrics.json",
-    )
-
+    """Save metrics and predictions only for one evaluated subset."""
+    subset = evaluation.subset
+    if subset not in ("train", "val", "test"):
+        raise ValueError("Invalid PQF subset.")
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_config_copy(config_path, run_dir, enabled=config.save_config)
+    save_json(evaluation.metrics, run_dir / f"pqf_metrics_{subset}.json")
     if config.save_tables:
-        save_dataframe(split_summary, run_dir / "split_summary.csv")
         save_dataframe(
-            pqf_result.predictions_train,
-            run_dir / "pqf_predictions_train.csv",
-        )
-        save_dataframe(
-            pqf_result.predictions_val,
-            run_dir / "pqf_predictions_val.csv",
-        )
-        save_dataframe(
-            pqf_result.predictions_test,
-            run_dir / "pqf_predictions_test.csv",
+            evaluation.predictions,
+            run_dir / f"pqf_predictions_{subset}.csv",
         )
 
 

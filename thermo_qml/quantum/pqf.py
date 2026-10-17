@@ -30,7 +30,6 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from thermo_qml.quantum.common import (
-    ExpandedMinMaxScaler,
     add_ring_entanglement,
     l2_normalize_rows,
     make_z_observable,
@@ -89,10 +88,9 @@ class PQFEncoding:
     feature_vector: ParameterVector
     num_features: int
     num_qubits: int
-    X_train_encoded: np.ndarray
-    X_val_encoded: np.ndarray
-    X_test_encoded: np.ndarray
-    amplitude_block: QuantumCircuit | None = None
+    encoding: EncodingType
+    angle_factors: np.ndarray | None
+    amplitude_block: QuantumCircuit | None
 
 
 @dataclass(frozen=True)
@@ -143,6 +141,17 @@ class PQFResult:
     predictions_test: pd.DataFrame
 
 
+@dataclass(frozen=True)
+class PQFEvaluation:
+    """Predictions and metrics for exactly one evaluated dataset split."""
+
+    subset: str
+    y_pred: np.ndarray
+    y_score: np.ndarray
+    metrics: dict[str, float]
+    predictions: pd.DataFrame
+
+
 def _vprint(verbose: bool, *args, **kwargs) -> None:
     """Print only when verbose=True."""
     if verbose:
@@ -155,6 +164,12 @@ def normalize_pqf_data(
     X_test,
     config: PQFConfig,
 ):
+    """
+    Apply expanded min-max normalization to PQF inputs.
+
+    Fit normalization using training data only.
+    Encoding-specific transformations are handled separately.
+    """
     return normalize_quantum_data(
         X_train,
         X_val,
@@ -166,63 +181,45 @@ def normalize_pqf_data(
 
 
 def build_pqf_encoder(
-    X_train_normalized,
-    X_val_normalized,
-    X_test_normalized,
+    num_features: int,
     config: PQFConfig,
 ) -> PQFEncoding:
     """
-    Build the PQF quantum feature encoder and encode train/test inputs.
+    Return encoder, feature parameters, feature-angle factors.
     """
-    X_train_normalized = np.asarray(X_train_normalized, dtype=float)
-    X_val_normalized = np.asarray(X_val_normalized, dtype=float)
-    X_test_normalized = np.asarray(X_test_normalized, dtype=float)
+    if num_features < 1:
+        raise ValueError("num_features must be positive.")
+    if config.encoding not in ("angle", "zz", "dense_angle", "dense_zz", "amplitude"):
+        raise ValueError(f"Unknown encoding: {config.encoding}")
+    if config.encoding in ("dense_angle", "dense_zz") and num_features % 2:
+        raise ValueError("Dense encodings require an even number of features.")
+    if config.encoding == "amplitude" and num_features < 2:
+        raise ValueError("Current amplitude implementation requires >=2 features.")
 
-    for name, X in (
-        ("X_train", X_train_normalized),
-        ("X_val", X_val_normalized),
-        ("X_test", X_test_normalized),
-    ):
-        if X.ndim != 2:
-            raise ValueError(f"{name} must be two-dimensional.")
+    if config.encoding == "amplitude":
+        num_qubits = ceil(log2(num_features))
+    elif config.encoding in ("dense_angle", "dense_zz"):
+        num_qubits = num_features // 2
+    else:
+        num_qubits = num_features
 
-        if X.shape[1] != X_train_normalized.shape[1]:
-            raise ValueError(f"{name} has an unexpected feature count.")
-
-    num_features = X_train_normalized.shape[1]
-
-    if X_test_normalized.shape[1] != num_features:
-        raise ValueError(
-            "Training and test sets must have the same number of features."
-        )
-
+    circuit = QuantumCircuit(num_qubits)
+    feature_vector = ParameterVector("Data", num_features)
+    factors = None
     amplitude_block = None
 
     # --------------------------------------------------
     # Angle encoding
     # --------------------------------------------------
     if config.encoding == "angle":
-        num_qubits = num_features
-
-        circuit = QuantumCircuit(num_qubits)
-        feature_vector = ParameterVector("Data", length=num_features)
-
         for q in range(num_qubits):
             circuit.ry(feature_vector[q], q)
-
-        X_train_encoded = X_train_normalized * np.pi
-        X_val_encoded = X_val_normalized * np.pi
-        X_test_encoded = X_test_normalized * np.pi
+        factors = np.full(num_features, np.pi)
 
     # --------------------------------------------------
     # ZZ feature map
     # --------------------------------------------------
     elif config.encoding == "zz":
-        num_qubits = num_features
-
-        circuit = QuantumCircuit(num_qubits)
-        feature_vector = ParameterVector("Data", length=num_features)
-
         zz_map = zz_feature_map(
             feature_dimension=num_qubits,
             reps=1,
@@ -230,229 +227,129 @@ def build_pqf_encoder(
             alpha=np.pi,
             parameter_prefix="Data",
         )
-
-        zz_map = zz_map.assign_parameters(
-            {
-                parameter: feature_vector[q]
-                for q, parameter in enumerate(zz_map.parameters)
-            }
-        )
-
+        zz_map = zz_map.assign_parameters(dict(zip(zz_map.parameters, feature_vector)))
         circuit.compose(zz_map, inplace=True)
-
-        add_ring_entanglement(circuit)
-
-        X_train_encoded = X_train_normalized * np.pi
-        X_val_encoded = X_val_normalized * np.pi
-        X_test_encoded = X_test_normalized * np.pi
+        factors = np.full(num_features, np.pi)
 
     # --------------------------------------------------
     # Dense angle encoding
     # --------------------------------------------------
     elif config.encoding == "dense_angle":
-        if num_features % 2 != 0:
-            raise ValueError(
-                "Dense-angle encoding requires an even number of features."
-            )
-
-        num_qubits = num_features // 2
-
-        circuit = QuantumCircuit(num_qubits)
-        feature_vector = ParameterVector("Data", length=num_features)
-
         for q in range(num_qubits):
             circuit.rx(feature_vector[2 * q], q)
             circuit.ry(feature_vector[2 * q + 1], q)
 
-        angle_factors = np.tile(
+        factors = np.tile(
             [np.pi, 2.0 * np.pi],
             num_qubits,
         )
-
-        X_train_encoded = X_train_normalized * angle_factors
-        X_val_encoded = X_val_normalized * angle_factors
-        X_test_encoded = X_test_normalized * angle_factors
 
     # --------------------------------------------------
     # Dense ZZ encoding
     # --------------------------------------------------
     elif config.encoding == "dense_zz":
-        if num_features % 2 != 0:
-            raise ValueError(
-                "Dense ZZ feature map requires an even number of features."
+        for first, prefix in ((0, "DataA"), (num_qubits, "DataB")):
+            zz_map = zz_feature_map(
+                feature_dimension=num_qubits,
+                reps=1,
+                entanglement="linear",
+                alpha=2,
+                parameter_prefix=prefix,
             )
-
-        num_qubits = num_features // 2
-
-        circuit = QuantumCircuit(num_qubits)
-        feature_vector = ParameterVector("Data", length=num_features)
-
-        zz_map_first = zz_feature_map(
-            feature_dimension=num_qubits,
-            reps=1,
-            entanglement="linear",
-            alpha=2,
-            parameter_prefix="DataA",
-        )
-
-        zz_map_first = zz_map_first.assign_parameters(
-            {
-                parameter: feature_vector[q]
-                for q, parameter in enumerate(zz_map_first.parameters)
-            }
-        )
-
-        circuit.compose(zz_map_first, inplace=True)
-        circuit.barrier()
-
-        zz_map_second = zz_feature_map(
-            feature_dimension=num_qubits,
-            reps=1,
-            entanglement="linear",
-            alpha=2,
-            parameter_prefix="DataB",
-        )
-
-        zz_map_second = zz_map_second.assign_parameters(
-            {
-                parameter: feature_vector[num_qubits + q]
-                for q, parameter in enumerate(zz_map_second.parameters)
-            }
-        )
-
-        circuit.compose(zz_map_second, inplace=True)
-
-        add_ring_entanglement(circuit)
-
-        angle_factors = np.tile(
-            [np.pi, np.pi],
-            num_qubits,
-        )
-
-        X_train_encoded = X_train_normalized * angle_factors
-        X_val_encoded = X_val_normalized * angle_factors
-        X_test_encoded = X_test_normalized * angle_factors
+            zz_map = zz_map.assign_parameters(
+                dict(zip(zz_map.parameters, feature_vector[first : first + num_qubits]))
+            )
+            circuit.compose(zz_map, inplace=True)
+            if first == 0:
+                circuit.barrier()
+        factors = np.full(num_features, np.pi)
 
     # --------------------------------------------------
     # Amplitude encoding
     # --------------------------------------------------
     elif config.encoding == "amplitude":
-        if num_features < 1:
-            raise ValueError("At least one feature is required.")
-
-        num_qubits = ceil(log2(num_features))
-        num_amplitudes = 2**num_qubits
-
-        circuit = QuantumCircuit(num_qubits)
-        amplitude_block = raw_feature_vector(num_amplitudes)
-        feature_vector = ParameterVector(
-            "Data",
-            length=num_features,
-        )
-
-        block_parameters = list(amplitude_block.parameters)
-
-        parameter_mapping = {
-            parameter: (feature_vector[index] if index < len(feature_vector) else 0.0)
-            for index, parameter in enumerate(block_parameters)
+        amplitude_block = raw_feature_vector(2**num_qubits)
+        mapping = {
+            p: (feature_vector[i] if i < num_features else 0.0)
+            for i, p in enumerate(amplitude_block.parameters)
         }
+        circuit.compose(amplitude_block.assign_parameters(mapping), inplace=True)
 
-        amplitude_block = amplitude_block.assign_parameters(parameter_mapping)
-
-        circuit.compose(
-            amplitude_block,
-            qubits=range(num_qubits),
-            inplace=True,
-        )
-
-        X_train_encoded = l2_normalize_rows(X_train_normalized)
-        X_val_encoded = l2_normalize_rows(X_val_normalized)
-        X_test_encoded = l2_normalize_rows(X_test_normalized)
-
-        train_encoded_norms = np.linalg.norm(
-            X_train_encoded,
-            axis=1,
-        )
-        val_encoded_norms = np.linalg.norm(
-            X_val_encoded,
-            axis=1,
-        )
-        test_encoded_norms = np.linalg.norm(
-            X_test_encoded,
-            axis=1,
-        )
-
-        if not np.allclose(
-            train_encoded_norms,
-            1.0,
-        ):
-            raise RuntimeError(
-                "Amplitude-encoded training samples " "are not L2-normalized."
-            )
-        if not np.allclose(val_encoded_norms, 1.0):
-            raise RuntimeError(
-                "Amplitude-encoded validation samples are not L2-normalized."
-            )
-        if not np.allclose(
-            test_encoded_norms,
-            1.0,
-        ):
-            raise RuntimeError(
-                "Amplitude-encoded test samples " "are not L2-normalized."
-            )
-
-        _vprint(
-            config.verbose,
-            "Amplitude normalization check: passed",
-        )
-
-    else:
-        raise ValueError(f"Unknown PQF encoding: {config.encoding!r}")
-
-    circuit.barrier()
-
-    _vprint(
-        config.verbose,
-        "\n=== PQF ENCODER ===",
-    )
-
-    _vprint(
-        config.verbose,
-        f"Encoding: {config.encoding}",
-    )
-
-    _vprint(
-        config.verbose,
-        f"Number of features: {num_features}",
-    )
-
-    _vprint(
-        config.verbose,
-        f"Number of qubits: {num_qubits}",
-    )
-
-    _vprint(
-        config.verbose,
-        f"Circuit parameters: {circuit.num_parameters}",
-    )
-
-    if circuit.num_parameters != num_features:
-        raise RuntimeError(
-            "Encoder parameter count does not match "
-            "the number of input features: "
-            f"{circuit.num_parameters} != {num_features}."
-        )
-
-    return PQFEncoding(
+    result = PQFEncoding(
         circuit=circuit,
         feature_vector=feature_vector,
         num_features=num_features,
         num_qubits=num_qubits,
-        X_train_encoded=X_train_encoded,
-        X_val_encoded=X_val_encoded,
-        X_test_encoded=X_test_encoded,
+        encoding=config.encoding,
+        angle_factors=factors,
         amplitude_block=amplitude_block,
     )
+
+    if config.verbose:
+        print("\n--- PQF ENCODING ---")
+        print(f"Encoding:           {result.encoding}")
+        print(f"Number of features: {result.num_features}")
+        print(f"Number of qubits:   {result.num_qubits}")
+        print(f"Circuit depth:      {result.circuit.depth()}")
+        print(f"Circuit parameters: {result.circuit.num_parameters}")
+
+    return result
+
+
+def encode_pqf_data(
+    X,
+    encoding: PQFEncoding,
+    verbose: bool = True,
+) -> np.ndarray:
+    """
+    Prepare min-max normalized features for quantum encoding.
+
+    - Amplitude: L2-normalize each sample.
+    - Other encodings: apply the encoding-specific angle factors.
+
+    The returned array has the same shape as X and is ready
+    for binding to the feature parameters of the quantum circuit.
+    """
+    X = np.asarray(X, dtype=float)
+
+    if X.ndim != 2:
+        raise ValueError("X must be two-dimensional.")
+
+    if X.shape[1] != encoding.num_features:
+        raise ValueError(
+            f"Expected {encoding.num_features} features, " f"received {X.shape[1]}."
+        )
+
+    if not np.all(np.isfinite(X)):
+        raise ValueError("Input contains non-finite values.")
+
+    if encoding.encoding == "amplitude":
+        X_encoded = l2_normalize_rows(X)
+        if not np.allclose(
+            np.linalg.norm(
+                X_encoded,
+                axis=1,
+            ),
+            1.0,
+        ):
+            raise RuntimeError(
+                "Amplitude-encoded training samples are not L2-normalized."
+            )
+
+        _vprint(
+            verbose,
+            "Amplitude normalization check: passed",
+        )
+
+    else:
+        if encoding.angle_factors is None:
+            raise ValueError(
+                "Angle factors are missing for " f"encoding {encoding.encoding!r}."
+            )
+
+        X_encoded = X * encoding.angle_factors
+
+    return X_encoded
 
 
 def build_pqf_observables(
@@ -853,6 +750,63 @@ def _evaluate(model, X, y, formulas):
         scores,
         metrics,
         predictions_df.sort_values("prob_label_1").reset_index(drop=True),
+    )
+
+
+def fit_projected_classifier(
+    model: Pipeline,
+    X_train_projected,
+    y_train,
+) -> Pipeline:
+    """Fit the supplied projected-feature classifier and return it fitted.
+
+    This function neither evaluates nor accesses validation/test data.
+    """
+    X = np.asarray(X_train_projected, dtype=float)
+    y = np.asarray(y_train, dtype=int).ravel()
+    if X.ndim != 2 or len(X) != len(y):
+        raise ValueError("X_train_projected and y_train must have matching rows.")
+    model.fit(X, y)
+    return model
+
+
+def evaluate_projected_classifier(
+    model: Pipeline,
+    X_projected,
+    y,
+    formulas,
+    *,
+    subset: str,
+    verbose: bool = False,
+) -> PQFEvaluation:
+    """Evaluate an already-fitted model on only the requested subset.
+
+    Call on training/validation for DOE selection. Only call on test after
+    the candidate model and its hyperparameters have been selected.
+    """
+    if subset not in {"train", "val", "test"}:
+        raise ValueError("subset must be one of 'train', 'val', 'test'.")
+    X = np.asarray(X_projected, dtype=float)
+    y = np.asarray(y, dtype=int).ravel()
+    formulas = np.asarray(formulas)
+    if X.ndim != 2 or len(X) != len(y) or len(y) != len(formulas):
+        raise ValueError("X_projected, y and formulas must have matching rows.")
+    y_pred, y_score, metrics, predictions = _evaluate(model, X, y, formulas)
+    metrics.update(
+        precision=float(precision_score(y, y_pred, zero_division=0)),
+        recall=float(recall_score(y, y_pred, zero_division=0)),
+        f1=float(f1_score(y, y_pred, zero_division=0)),
+    )
+    if verbose:
+        print(f"--- PQF {subset.upper()} ---")
+        for name, value in metrics.items():
+            print(f"{name}: {value:.4f}")
+    return PQFEvaluation(
+        subset=subset,
+        y_pred=y_pred,
+        y_score=y_score,
+        metrics={k: float(v) for k, v in metrics.items()},
+        predictions=predictions,
     )
 
 
