@@ -85,6 +85,17 @@ def save_dataframe(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index=False)
 
 
+def save_figure(
+    config: OutputConfig,
+    fig,
+    run_dir: Path,
+    name: str,
+) -> Path:
+    path = run_dir / f"{name}.{config.figure_format}"
+    fig.savefig(path, dpi=config.dpi, bbox_inches="tight")
+    return path
+
+
 def save_classical_results(
     config: OutputConfig,
     classical_result,
@@ -171,12 +182,97 @@ def save_pqf_evaluation(
         )
 
 
-def save_figure(
+def save_vqc_evaluation(
     config: OutputConfig,
-    fig,
+    evaluation,
+    *,
     run_dir: Path,
-    name: str,
-) -> Path:
-    path = run_dir / f"{name}.{config.figure_format}"
-    fig.savefig(path, dpi=config.dpi, bbox_inches="tight")
-    return path
+    config_path: Path,
+) -> None:
+    """Save metrics and predictions for one VQC subset."""
+
+    subset = evaluation.subset
+
+    if subset not in ("train", "val", "test"):
+        raise ValueError("Invalid VQC subset.")
+
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    _ensure_config_copy(
+        config_path,
+        run_dir,
+        enabled=config.save_config,
+    )
+
+    # Convert undefined metrics to JSON null.
+    metrics = {
+        key: (float(value) if pd.notna(value) else None)
+        for key, value in evaluation.metrics.items()
+    }
+
+    save_json(
+        metrics,
+        run_dir / f"vqc_metrics_{subset}.json",
+    )
+
+    if config.save_tables:
+        save_dataframe(
+            evaluation.predictions,
+            run_dir / f"vqc_predictions_{subset}.csv",
+        )
+
+
+def save_vqc_training(
+    config: OutputConfig,
+    training,
+    *,
+    run_dir: Path,
+    config_path: Path,
+) -> None:
+    """Save VQC optimization results without evaluating a dataset."""
+
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    _ensure_config_copy(
+        config_path,
+        run_dir,
+        enabled=config.save_config,
+    )
+
+    metadata = {
+        "optimizer": training.optimizer,
+        "final_loss": training.final_loss,
+        "optimization_success": training.optimization_success,
+        "n_function_evaluations": training.n_function_evaluations,
+        "n_iterations": training.n_iterations,
+        "optimization_message": training.optimization_message,
+    }
+
+    save_json(
+        metadata,
+        run_dir / "vqc_training.json",
+    )
+
+    if config.save_tables:
+        save_dataframe(
+            pd.DataFrame(
+                {
+                    "evaluation": range(1, len(training.loss_history) + 1),
+                    "bce": training.loss_history,
+                }
+            ),
+            run_dir / "vqc_loss_history.csv",
+        )
+
+        save_dataframe(
+            pd.DataFrame(
+                {
+                    "weight_index": range(len(training.optimal_weights)),
+                    "initial_weight": training.initial_weights,
+                    "optimal_weight": training.optimal_weights,
+                }
+            ),
+            run_dir / "vqc_weights.csv",
+        )

@@ -346,3 +346,29 @@ def plot_logistic_coefficients(
     fig.tight_layout()
 
     return fig, ax
+
+
+def plot_loss_history(
+    loss_history,
+    *,
+    optimizer: str = "VQC",
+    figsize: tuple[float, float] = (8, 4),
+):
+    """Plot VQC training BCE against objective evaluations."""
+
+    losses = np.asarray(loss_history, dtype=float)
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    ax.plot(
+        np.arange(1, len(losses) + 1),
+        losses,
+    )
+
+    ax.set_xlabel("Objective evaluation")
+    ax.set_ylabel("Training BCE")
+    ax.set_title(f"VQC optimization — {optimizer.upper()}")
+    ax.grid(alpha=0.3)
+
+    fig.tight_layout()
+    return fig, ax

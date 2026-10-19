@@ -9,6 +9,7 @@ from thermo_qml.data import DataConfig
 from thermo_qml.feature_selection import FeatureSelectionConfig
 from thermo_qml.outputs import OutputConfig
 from thermo_qml.quantum.pqf import PQFConfig
+from thermo_qml.quantum.vqc import VQCConfig
 from thermo_qml.splits import SplitConfig
 
 
@@ -20,6 +21,7 @@ class ExperimentConfig:
     outputs: OutputConfig
     classical: ClassicalConfig | None = None
     pqf: PQFConfig | None = None
+    vqc: VQCConfig | None = None
 
 
 def _resolve_path(path_value: str | Path, config_path: Path) -> Path:
@@ -189,6 +191,31 @@ def parse_pqf_config(raw: dict) -> PQFConfig:
     )
 
 
+def parse_vqc_config(raw: dict) -> VQCConfig:
+    """Parse the VQC section of the experiment configuration."""
+
+    if "vqc" not in raw:
+        raise KeyError("VQC configuration requires a top-level 'vqc' section.")
+
+    vqc = raw["vqc"]
+
+    return VQCConfig(
+        encoding=vqc.get("encoding", "amplitude"),
+        uniform_superposition=bool(vqc.get("uniform_superposition", False)),
+        normalization_margin=float(vqc.get("normalization_margin", 0.10)),
+        clip_normalized=bool(vqc.get("clip_normalized", False)),
+        ansatz=vqc.get("ansatz", "rx_ry_ring"),
+        num_ansatz_layers=int(vqc.get("num_ansatz_layers", 3)),
+        ansatz_entanglement=bool(vqc.get("ansatz_entanglement", True)),
+        observable=vqc.get("observable", "all_z"),
+        optimizer=vqc.get("optimizer", "cobyla"),
+        maxiter=int(vqc.get("maxiter", 500)),
+        tolerance=float(vqc.get("tolerance", 1e-6)),
+        random_state=int(vqc.get("random_state", 42)),
+        verbose=bool(vqc.get("verbose", False)),
+    )
+
+
 def parse_output_config(raw: dict, config_path: Path) -> OutputConfig:
     output_config = raw.get("outputs", {})
 
@@ -220,12 +247,16 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
 
     classical_config = None
     pqf_config = None
+    vqc_config = None
 
     if method == "classical":
         classical_config = parse_classical_config(raw)
 
     if method == "pqf":
         pqf_config = parse_pqf_config(raw)
+
+    if method == "vqc":
+        vqc_config = parse_vqc_config(raw)
 
     return ExperimentConfig(
         method=method,
@@ -234,4 +265,5 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
         outputs=parse_output_config(raw, config_path),
         classical=classical_config,
         pqf=pqf_config,
+        vqc=vqc_config,
     )
