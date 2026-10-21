@@ -31,11 +31,16 @@ pqf:
   observable: pauli_expansion       # last_z | all_z | pauli_expansion
   max_pauli_weight: 2       # 1 | 2 | 3
 
-  projected_classical_model: xgboost      # logistic_regression | xgboost
-  projected_max_iter: 1000
-
   projection_n_jobs: 1       # -1 uses all available CPU cores
   projection_chunk_size: 128
+
+  classical_model: xgboost      # logistic_regression | xgboost
+
+  lr_max_iter: 1000
+
+  xgb_n_estimators: 100
+  xgb_learning_rate: 0.05
+  xgb_max_depth: 3
 
   random_state: 42
   verbose: true

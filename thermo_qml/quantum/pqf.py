@@ -27,6 +27,7 @@ from sklearn.metrics import (
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from xgboost import XGBClassifier
 
 from thermo_qml.quantum.common import (
     add_ring_entanglement,
@@ -71,14 +72,19 @@ class PQFConfig:
     observable: ObservableType = "pauli_expansion"
     max_pauli_weight: int = 2
 
-    projected_classical_model: ProjectedClassicalModel = "logistic_regression"
-    projected_max_iter: int = 1000
+    projection_n_jobs: int = 1
+    projection_chunk_size: int = 128
+
+    classical_model: ProjectedClassicalModel = "xgboost"
+
+    lr_max_iter: int = 1000
+
+    xgb_n_estimators: int = 100
+    xgb_learning_rate: float = 0.05
+    xgb_max_depth: int = 3
 
     random_state: int = 42
     verbose: bool = False
-
-    projection_n_jobs: int = 1
-    projection_chunk_size: int = 128
 
 
 @dataclass(frozen=True)
@@ -379,7 +385,7 @@ def build_pqf_observables(
     )
 
     if config.observable == "last_z":
-        pauli_strings = make_z_observable(num_qubits, "last_z")
+        pauli_strings = [make_z_observable(num_qubits, "last_z")]
         layer_sizes = {}
 
         _vprint(
@@ -388,7 +394,7 @@ def build_pqf_observables(
         )
 
     elif config.observable == "all_z":
-        pauli_strings = make_z_observable(num_qubits, "all_z")
+        pauli_strings = [make_z_observable(num_qubits, "all_z")]
         layer_sizes = {}
 
         _vprint(
@@ -681,13 +687,13 @@ def make_projected_classifier(
     )
     _vprint(
         config.verbose,
-        f"Model: {config.projected_classical_model}",
+        f"Model: {config.classical_model}",
     )
 
-    if config.projected_classical_model == "logistic_regression":
+    if config.classical_model == "logistic_regression":
         _vprint(
             config.verbose,
-            f"Maximum iterations: {config.projected_max_iter}",
+            f"Maximum iterations: {config.lr_max_iter}",
         )
         return Pipeline(
             [
@@ -695,31 +701,32 @@ def make_projected_classifier(
                 (
                     "classifier",
                     LogisticRegression(
-                        max_iter=config.projected_max_iter,
+                        max_iter=config.lr_max_iter,
                         random_state=config.random_state,
                     ),
                 ),
             ]
         )
 
-    if config.projected_classical_model == "xgboost":
+    if config.classical_model == "xgboost":
         return Pipeline(
             [
                 (
                     "classifier",
-                    GradientBoostingClassifier(
-                        n_estimators=100,
-                        learning_rate=0.05,
-                        max_depth=3,
+                    XGBClassifier(
+                        objective="binary:logistic",
+                        eval_metric="logloss",
+                        n_estimators=config.xgb_n_estimators,
+                        learning_rate=config.xgb_learning_rate,
+                        max_depth=config.xgb_max_depth,
                         random_state=config.random_state,
+                        n_jobs=-1,
                     ),
                 ),
             ]
         )
 
-    raise ValueError(
-        f"Unknown projected classical model: {config.projected_classical_model!r}"
-    )
+    raise ValueError(f"Unknown projected classical model: {config.classical_model!r}")
 
 
 def _evaluate(model, X, y, formulas):

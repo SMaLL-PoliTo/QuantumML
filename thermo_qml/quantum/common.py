@@ -58,6 +58,8 @@ def normalize_quantum_data(
 ]:
     """Fit expanded min-max normalization on training data only."""
 
+    if not np.isfinite(margin):
+        raise ValueError("margin must be finite.")
     if margin < 0:
         raise ValueError("margin must be non-negative.")
 
@@ -143,7 +145,7 @@ def add_ring_entanglement(circuit: QuantumCircuit) -> None:
 def make_z_observable(
     num_qubits: int,
     observable: Literal["last_z", "all_z"],
-) -> LiteralString:
+) -> str:
     """Create a single Pauli-Z observable."""
 
     if num_qubits < 1:

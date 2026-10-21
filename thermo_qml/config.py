@@ -164,14 +164,34 @@ def parse_pqf_config(raw: dict) -> PQFConfig:
                 2,
             )
         ),
-        projected_classical_model=pqf_config.get(
-            "projected_classical_model",
-            "logistic_regression",
+        projection_n_jobs=int(pqf_config.get("projection_n_jobs", 1)),
+        projection_chunk_size=int(pqf_config.get("projection_chunk_size", 128)),
+        classical_model=pqf_config.get(
+            "classical_model",
+            "xgboost",
         ),
-        projected_max_iter=int(
+        lr_max_iter=int(
             pqf_config.get(
-                "projected_max_iter",
+                "lr_max_iter",
                 1000,
+            )
+        ),
+        xgb_n_estimators=int(
+            pqf_config.get(
+                "xgb_n_estimators",
+                100,
+            )
+        ),
+        xgb_learning_rate=float(
+            pqf_config.get(
+                "xgb_learning_rate",
+                0.05,
+            )
+        ),
+        xgb_max_depth=int(
+            pqf_config.get(
+                "xgb_max_depth",
+                3,
             )
         ),
         random_state=int(
@@ -186,8 +206,6 @@ def parse_pqf_config(raw: dict) -> PQFConfig:
                 False,
             )
         ),
-        projection_n_jobs=int(pqf_config.get("projection_n_jobs", 1)),
-        projection_chunk_size=int(pqf_config.get("projection_chunk_size", 128)),
     )
 
 
