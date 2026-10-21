@@ -249,6 +249,9 @@ def make_feature_data(config: DataConfig, verbose: bool | None = None) -> Featur
         f"Unique formulas after cleaning: " f"{clean_df[config.formula_col].nunique()}",
     )
 
+    if not set(clean_df[config.label_col].astype(int).unique()) <= {0, 1}:
+        raise ValueError("Labels must be binary, with values 0 and 1.")
+
     sampled_df, remaining_df = sample_dataset(
         clean_df,
         n_samples=config.n_samples,
@@ -267,9 +270,6 @@ def make_feature_data(config: DataConfig, verbose: bool | None = None) -> Featur
     X = sampled_df[feature_cols].astype(float)
     y = sampled_df[config.label_col].astype(int)
     formulas = sampled_df[config.formula_col].astype(str)
-
-    if not set(y.unique()) <= {0, 1}:
-        raise ValueError("Labels must be binary, with values 0 and 1.")
 
     composition_feature_cols = [
         col for col in feature_cols if col != config.temperature_col

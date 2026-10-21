@@ -16,14 +16,14 @@ data:
 
 split:
   method: material
-  mode: load                 # create | load
+  mode: create                 # create | load
   processed_dir: ../data/processed
   val_size: 0.30
   random_state: 42
   verbose: true
 
 classical:
-  model: logistic_regression      # logistic_regression | xgboost
+  model: xgboost      # logistic_regression | xgboost
 
   # Logistic regression
   scaler: minmax                # standard | minmax
@@ -35,7 +35,7 @@ classical:
   xgb_max_depth: 3
 
   # SHAP
-  run_shap: false
+  run_shap: true
 
   random_state: 42
   cv_folds: 5

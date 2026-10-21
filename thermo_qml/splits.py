@@ -1,9 +1,17 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
+
+if TYPE_CHECKING:
+    from thermo_qml.data import DataConfig, FeatureData
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,74 @@ def split_diagnostics(
     }
 
 
+def _validate_subset(
+    name: str,
+    X: pd.DataFrame,
+    y: pd.Series,
+    formulas: pd.Series,
+    *,
+    require_both_classes: bool = True,
+) -> None:
+    """Validate one subset before it is used or persisted."""
+    if not (X.index.equals(y.index) and X.index.equals(formulas.index)):
+        raise ValueError(f"{name}: X, y and formulas have different sample indices.")
+    if not X.index.is_unique or X.index.hasnans:
+        raise ValueError(f"{name}: sample IDs must be unique and nonmissing.")
+    if len(X) == 0 or X.shape[1] == 0:
+        raise ValueError(f"{name}: features must contain rows and columns.")
+    if X.columns.has_duplicates:
+        raise ValueError(f"{name}: duplicate feature column names.")
+    if y.isna().any() or not y.isin((0, 1)).all():
+        raise ValueError(f"{name}: labels must be 0 or 1, with no missing values.")
+    if require_both_classes and set(y.unique()) != {0, 1}:
+        raise ValueError(f"{name}: both classes must be represented.")
+    if formulas.isna().any() or (formulas.astype(str).str.strip() == "").any():
+        raise ValueError(f"{name}: formulas must be nonmissing and nonempty.")
+    if not np.isfinite(X.to_numpy(dtype=float)).all():
+        raise ValueError(f"{name}: features contain non-finite values.")
+    labels_per_formula = (
+        pd.DataFrame({"formula": formulas, "label": y})
+        .groupby("formula")["label"]
+        .nunique()
+    )
+    if (labels_per_formula > 1).any():
+        raise ValueError(f"{name}: at least one formula has conflicting labels.")
+
+
+def validate_split_data(split: SplitData) -> None:
+    """Validate split contents, sample IDs and material-wise separation."""
+    for name in ("train", "val", "test"):
+        X = getattr(split, f"X_{name}")
+        y = getattr(split, f"y_{name}")
+        formulas = getattr(split, f"formulas_{name}")
+        if X.columns.tolist() != split.feature_cols:
+            raise ValueError(f"{name}: feature columns differ from split.feature_cols.")
+        _validate_subset(name, X, y, formulas)
+
+    names = ("train", "val", "test")
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if set(getattr(split, f"formulas_{a}")) & set(
+                getattr(split, f"formulas_{b}")
+            ):
+                raise ValueError(f"Material leakage between {a} and {b}.")
+            if (
+                not getattr(split, f"X_{a}")
+                .index.intersection(getattr(split, f"X_{b}").index)
+                .empty
+            ):
+                raise ValueError(f"Sample ID overlap between {a} and {b}.")
+
+
+def _file_sha256(path: Path) -> str:
+    """Fingerprint a dataset or saved split without loading it into memory."""
+    hasher = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def make_material_split(
     X: pd.DataFrame,
     y: pd.Series,
@@ -68,6 +144,20 @@ def make_material_split(
     Split the development subset into training and validation,
     preserving material-wise separation and approximate class balance.
     """
+    if not np.isfinite(val_size) or not 0.0 < val_size < 1.0:
+        raise ValueError("val_size must be strictly between 0 and 1.")
+
+    _validate_subset("development", X, y, formulas)
+
+    # Each class needs at least two distinct materials to appear in both subsets.
+    for label in (0, 1):
+        n_materials = formulas.loc[y == label].nunique()
+        if n_materials < 2:
+            raise ValueError(
+                f"Class {label} contains only {n_materials} distinct material(s); "
+                "at least two are required for a material-wise train/val split."
+            )
+
     rng = np.random.default_rng(random_state)
 
     val_formulas = set()
@@ -95,6 +185,13 @@ def make_material_split(
 
     mask_val = formulas.isin(val_formulas)
     mask_train = ~mask_val
+
+    for name, mask in (("train", mask_train), ("val", mask_val)):
+        if set(y.loc[mask].unique()) != {0, 1}:
+            raise ValueError(
+                f"{name}: greedy material selection did not retain both classes. "
+                "Try another val_size or random_state."
+            )
 
     return (
         X.loc[mask_train].copy(),
@@ -145,46 +242,27 @@ def make_split_data(
     # 2. Extract test data
     feature_cols = X.columns.tolist()
 
+    if (
+        remaining_df[label_col].isna().any()
+        or not remaining_df[label_col].isin((0, 1)).all()
+    ):
+        raise ValueError("test: labels must be 0 or 1 before conversion.")
+    if remaining_df[formula_col].isna().any():
+        raise ValueError("test: missing formulas in remaining_df.")
     X_test = remaining_df[feature_cols].astype(float).copy()
     y_test = remaining_df[label_col].astype(int).copy()
     formulas_test = remaining_df[formula_col].astype(str).copy()
 
-    # 3. Check material-wise separation
-    sets = {
-        "train": set(formulas_train),
-        "validation": set(formulas_val),
-        "test": set(formulas_test),
-    }
-
-    for a, b in (
-        ("train", "validation"),
-        ("train", "test"),
-        ("validation", "test"),
-    ):
-        overlap = sets[a] & sets[b]
-
-        if overlap:
-            raise ValueError(
-                f"Material leakage between {a} and {b}: "
-                f"{len(overlap)} overlapping formulas."
-            )
-
-    # 4. Generate split summary
+    # 3. Generate a consistent summary. Shared validation runs below.
     split_summary = pd.DataFrame(
         [
             split_diagnostics("train", X_train, y_train, formulas_train),
-            split_diagnostics("validation", X_val, y_val, formulas_val),
+            split_diagnostics("val", X_val, y_val, formulas_val),
             split_diagnostics("test", X_test, y_test, formulas_test),
         ]
     )
 
-    if verbose:
-        print("=== SPLIT DIAGNOSTICS ===")
-        print(split_summary.to_string(index=False))
-        print("\nMaterial-wise separation: PASSED")
-
-    # 5. Return split data
-    return SplitData(
+    result = SplitData(
         X_train=X_train,
         X_val=X_val,
         X_test=X_test,
@@ -197,6 +275,14 @@ def make_split_data(
         feature_cols=feature_cols,
         split_summary=split_summary,
     )
+    validate_split_data(result)
+
+    if verbose:
+        print("=== SPLIT DIAGNOSTICS ===")
+        print(split_summary.to_string(index=False))
+        print("\nMaterial-wise separation: PASSED")
+
+    return result
 
 
 def save_split_data(
@@ -204,12 +290,17 @@ def save_split_data(
     processed_dir: Path,
     formula_col: str = "formula",
     label_col: str = "label",
+    *,
+    config: SplitConfig | None = None,
+    source_file: Path | None = None,
+    sampling_random_state: int | None = None,
 ) -> None:
-    """Save training, validation and test subsets."""
-
+    """Save splits and reproducibility metadata; retain the existing CSV format."""
+    validate_split_data(split_data)
     processed_dir = Path(processed_dir)
     processed_dir.mkdir(parents=True, exist_ok=True)
 
+    csv_paths = {}
     for name in ("train", "val", "test"):
         X = getattr(split_data, f"X_{name}")
         y = getattr(split_data, f"y_{name}")
@@ -219,16 +310,29 @@ def save_split_data(
         df[formula_col] = formulas
         df[label_col] = y
 
-        df.to_csv(
-            processed_dir / f"{name}.csv",
-            index=True,
-            index_label="sample_id",
-        )
+        path = processed_dir / f"{name}.csv"
+        df.to_csv(path, index=True, index_label="sample_id")
+        csv_paths[name] = path
 
-    split_data.split_summary.to_csv(
-        processed_dir / "split_summary.csv",
-        index=False,
-    )
+    split_data.split_summary.to_csv(processed_dir / "split_summary.csv", index=False)
+
+    source_file = Path(source_file) if source_file is not None else None
+    metadata = {
+        "format_version": 1,
+        "split_method": config.method if config is not None else None,
+        "val_size": config.val_size if config is not None else None,
+        "split_random_state": config.random_state if config is not None else None,
+        "sampling_random_state": sampling_random_state,
+        "development_rows": len(split_data.X_train) + len(split_data.X_val),
+        "formula_col": formula_col,
+        "label_col": label_col,
+        "feature_cols": split_data.feature_cols,
+        "source_file": str(source_file.resolve()) if source_file is not None else None,
+        "source_sha256": _file_sha256(source_file) if source_file is not None else None,
+        "csv_sha256": {name: _file_sha256(path) for name, path in csv_paths.items()},
+    }
+    with (processed_dir / "split_metadata.json").open("w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2)
 
 
 def load_split_data(
@@ -237,13 +341,63 @@ def load_split_data(
     formula_col: str = "formula",
     label_col: str = "label",
     verbose: bool | None = None,
+    *,
+    source_file: Path | None = None,
+    sampling_random_state: int | None = None,
+    development_rows: int | None = None,
 ) -> SplitData:
-    """Load previously saved training, validation and test subsets."""
-
+    """Load saved splits and validate their contents and available metadata."""
     if verbose is None:
         verbose = config.verbose
-
+    if config.method != "material":
+        raise ValueError("Only material-wise splitting is supported.")
     processed_dir = Path(processed_dir)
+
+    metadata_path = processed_dir / "split_metadata.json"
+    if metadata_path.exists():
+        with metadata_path.open("r", encoding="utf-8") as f:
+            metadata = json.load(f)
+        if metadata.get("format_version") != 1:
+            raise ValueError("Unsupported split metadata format.")
+        comparisons = {
+            "split_method": config.method,
+            "val_size": config.val_size,
+            "split_random_state": config.random_state,
+            "sampling_random_state": sampling_random_state,
+            "development_rows": development_rows,
+            "formula_col": formula_col,
+            "label_col": label_col,
+        }
+        for key, expected in comparisons.items():
+            saved = metadata.get(key)
+            if saved is not None and expected is not None and saved != expected:
+                raise ValueError(
+                    f"Saved split {key}={saved!r} does not match "
+                    f"the requested value {expected!r}."
+                )
+        if source_file is not None and metadata.get("source_sha256") is not None:
+            if _file_sha256(source_file) != metadata["source_sha256"]:
+                raise ValueError(
+                    "The raw dataset differs from the one used to create the split."
+                )
+        for name in ("train", "val", "test"):
+            saved_hash = metadata.get("csv_sha256", {}).get(name)
+            if saved_hash is not None:
+                path = processed_dir / f"{name}.csv"
+                if not path.is_file():
+                    raise FileNotFoundError(f"Missing processed dataset: {path}")
+                if _file_sha256(path) != saved_hash:
+                    raise ValueError(
+                        f"{name}.csv has changed since the split was saved."
+                    )
+    else:
+        warnings.warn(
+            "No split_metadata.json found; split contents will be checked, "
+            "but creation settings and source dataset cannot be verified. "
+            "Regenerate the split once to save provenance metadata.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     subsets = {}
 
@@ -256,13 +410,21 @@ def load_split_data(
         df = pd.read_csv(path, index_col="sample_id")
         df.index.name = None
 
+        if formula_col not in df.columns or label_col not in df.columns:
+            raise ValueError(f"{name}.csv is missing formula or label columns.")
+        if df[formula_col].isna().any():
+            raise ValueError(f"{name}.csv contains missing formulas.")
+        # Check labels BEFORE casting to int (otherwise e.g. 0.5 becomes 0).
+        labels = pd.to_numeric(df[label_col], errors="raise")
+        if labels.isna().any() or not labels.isin((0, 1)).all():
+            raise ValueError(f"{name}.csv contains nonbinary labels.")
+
         feature_cols = [
             col for col in df.columns if col not in (formula_col, label_col)
         ]
-
         subsets[name] = {
             "X": df[feature_cols].astype(float),
-            "y": df[label_col].astype(int),
+            "y": labels.astype(int),
             "formulas": df[formula_col].astype(str),
         }
 
@@ -301,7 +463,7 @@ def load_split_data(
         print(split_summary.to_string(index=False))
         print("\nMaterial-wise separation: PASSED")
 
-    return SplitData(
+    result = SplitData(
         X_train=subsets["train"]["X"],
         X_val=subsets["val"]["X"],
         X_test=subsets["test"]["X"],
@@ -314,3 +476,72 @@ def load_split_data(
         feature_cols=expected_cols,
         split_summary=split_summary,
     )
+
+    validate_split_data(result)
+    if metadata_path.exists() and metadata.get("feature_cols") != result.feature_cols:
+        raise ValueError("Loaded feature columns differ from saved split metadata.")
+    return result
+
+
+def get_split_data(
+    config: SplitConfig,
+    *,
+    feature_data: FeatureData | None = None,
+    data_config: DataConfig | None = None,
+) -> SplitData:
+    """Create and save or load the shared splits, according to config.mode."""
+    formula_col = data_config.formula_col if data_config is not None else "formula"
+    label_col = data_config.label_col if data_config is not None else "label"
+    source_file = data_config.data_file if data_config is not None else None
+    sampling_seed = data_config.random_state if data_config is not None else None
+    development_rows = data_config.n_samples if data_config is not None else None
+
+    if config.mode == "load":
+        return load_split_data(
+            config.processed_dir,
+            config=config,
+            formula_col=formula_col,
+            label_col=label_col,
+            source_file=source_file,
+            sampling_random_state=sampling_seed,
+            development_rows=development_rows,
+        )
+
+    if config.mode == "create":
+        if feature_data is None:
+            raise ValueError("feature_data must be provided when split.mode='create'.")
+        destination = Path(config.processed_dir)
+        # Prevent accidentally overwriting the shared train/val/test assignment.
+        if any(
+            (destination / f"{name}.csv").exists() for name in ("train", "val", "test")
+        ):
+            raise FileExistsError(
+                f"Saved splits already exist in {destination}. "
+                "Choose a new processed_dir to create a different split."
+            )
+        if development_rows is not None and len(feature_data.X) != development_rows:
+            raise ValueError(
+                f"Development rows ({len(feature_data.X)}) do not match "
+                f"data.n_samples ({development_rows})."
+            )
+        split = make_split_data(
+            X=feature_data.X,
+            y=feature_data.y,
+            formulas=feature_data.formulas,
+            remaining_df=feature_data.remaining_df,
+            config=config,
+            formula_col=formula_col,
+            label_col=label_col,
+        )
+        save_split_data(
+            split,
+            destination,
+            formula_col=formula_col,
+            label_col=label_col,
+            config=config,
+            source_file=source_file,
+            sampling_random_state=sampling_seed,
+        )
+        return split
+
+    raise ValueError(f"Unknown split mode: {config.mode!r}.")
