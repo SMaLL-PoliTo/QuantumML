@@ -458,9 +458,10 @@ def build_vqc_ansatz(num_qubits: int, config: VQCConfig):
             "ry_ring": ("ry",),
             "ry_cry_ring": ("ry",),
         }[config.ansatz]
-        n_per_layer = num_qubits * (
-            2 if config.ansatz == "ry_cry_ring" else len(rotations)
-        )
+        if config.ansatz == "ry_cry_ring":
+            n_per_layer = num_qubits * (2 if config.ansatz_entanglement else 1)
+        else:
+            n_per_layer = num_qubits * len(rotations)
         weights = ParameterVector("Weights", n_per_layer * layers)
 
         for layer in range(layers):
@@ -520,9 +521,11 @@ def build_vqc_circuit(
     circuit.compose(ansatz.circuit, inplace=True)
 
     # 3. Construct observable
-    observable = make_z_observable(
-        encoding.num_qubits,
-        config.observable,
+    observable = SparsePauliOp(
+        make_z_observable(
+            encoding.num_qubits,
+            config.observable,
+        )
     )
 
     # 4. Verify parameter consistency
