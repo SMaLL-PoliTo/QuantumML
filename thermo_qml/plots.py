@@ -58,76 +58,118 @@ def plot_sorted_prediction_scores(
     *,
     probability_col: str = "prob_label_1",
     correct_col: str = "correct",
-    formula_col: str = "formula",
+    true_label_col: str = "true_label",
     threshold: float = 0.5,
-    annotate_errors: bool = False,
-    title: str = "Correct and incorrect predictions on the test set",
-    xlabel: str = "Test samples sorted by P(label=1)",
-    ylabel: str = "Estimated probability P(label=1)",
-    figsize: tuple[float, float] = (10, 5),
+    bins: int = 20,
+    density: bool = False,
+    split_errors: bool = True,
+    title: str = "Incorrect predictions by estimated probability",
+    xlabel: str = "Estimated probability P(label=1)",
+    ylabel: str | None = None,
+    figsize: tuple[float, float] = (9, 5),
 ):
-    """
-    Plot test-set samples sorted by estimated probability of class 1.
+    """Plot the histogram (or PDF) of *incorrect* predictions by class-1 score.
 
-    Expected columns in `predictions`:
-    - formula
-    - true_label
-    - pred_label
-    - prob_label_1
-    - correct
+    Requires ``prob_label_1`` and ``correct`` (or the selected column names).
+    If ``true_label`` is present and ``split_errors=True``, separate false
+    negatives (true label 1) from false positives (true label 0).
+
+    ``density=False`` shows counts of errors in each probability bin.
+    ``density=True`` shows a probability density *conditional on an error*:
+    the total area of the histogram equals 1, not the model's error rate.
+
+    The function name is retained for backwards compatibility; observations
+    are no longer sorted or plotted individually.
+
+    Returns
+    -------
+    fig, ax
+        Matplotlib figure and axes.
     """
     required_cols = {probability_col, correct_col}
     missing = required_cols - set(predictions.columns)
     if missing:
         raise ValueError(f"Missing required columns: {sorted(missing)}")
+    if not isinstance(bins, (int, np.integer)) or bins < 1:
+        raise ValueError("bins must be a positive integer.")
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError("threshold must be between 0 and 1.")
 
-    results = predictions.sort_values(probability_col).reset_index(drop=True).copy()
+    scores = predictions[probability_col].to_numpy(dtype=float)
+    correct = predictions[correct_col].to_numpy(dtype=bool)
+    if not np.all(np.isfinite(scores)) or np.any((scores < 0) | (scores > 1)):
+        raise ValueError("Estimated probabilities must be finite and in [0, 1].")
 
-    x = np.arange(len(results))
-    correct_mask = results[correct_col].to_numpy(dtype=bool)
-    wrong_mask = ~correct_mask
+    wrong = ~correct
+    n_errors = int(wrong.sum())
+    bin_edges = np.linspace(0.0, 1.0, bins + 1)
 
     fig, ax = plt.subplots(figsize=figsize)
 
-    ax.scatter(
-        x[correct_mask],
-        results.loc[correct_mask, probability_col],
-        marker="o",
-        label="correct",
-    )
+    if n_errors:
+        if split_errors and true_label_col in predictions.columns:
+            true_labels = predictions[true_label_col].to_numpy()
+            if not np.all(np.isin(true_labels[wrong], (0, 1))):
+                raise ValueError("True labels of incorrect predictions must be 0 or 1.")
 
-    ax.scatter(
-        x[wrong_mask],
-        results.loc[wrong_mask, probability_col],
-        marker="x",
-        s=80,
-        label="wrong",
-    )
+            false_negatives = scores[wrong & (true_labels == 1)]
+            false_positives = scores[wrong & (true_labels == 0)]
+            ax.hist(
+                [false_negatives, false_positives],
+                bins=bin_edges,
+                density=density,
+                stacked=True,
+                label=["False negatives (true=1)", "False positives (true=0)"],
+                edgecolor="white",
+                linewidth=0.5,
+            )
+        else:
+            ax.hist(
+                scores[wrong],
+                bins=bin_edges,
+                density=density,
+                label="Incorrect predictions",
+                edgecolor="white",
+                linewidth=0.5,
+            )
+    else:
+        ax.text(
+            0.5,
+            0.5,
+            "No incorrect predictions",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+        )
 
-    ax.axhline(
+    ax.axvline(
         threshold,
         linestyle="--",
-        linewidth=1,
-        label=f"threshold = {threshold:g}",
+        linewidth=1.25,
+        color="black",
+        label=f"Decision threshold = {threshold:g}",
     )
-
-    if annotate_errors and formula_col in results.columns:
-        for i, row in results.iterrows():
-            if not bool(row[correct_col]):
-                ax.annotate(
-                    str(row[formula_col]),
-                    (i, row[probability_col]),
-                    textcoords="offset points",
-                    xytext=(0, 7),
-                    ha="center",
-                    fontsize=8,
-                    rotation=30,
-                )
-
+    ax.set_xlim(0.0, 1.0)
     ax.set_xlabel(xlabel)
-    ax.set_ylabel(ylabel)
+    ax.set_ylabel(
+        ylabel
+        if ylabel is not None
+        else ("Probability density" if density else "Number of incorrect predictions")
+    )
     ax.set_title(title)
-    ax.legend()
+    ax.text(
+        0.98,
+        0.96,
+        (
+            f"Errors: {n_errors}/{len(predictions)} ({n_errors / len(predictions):.1%})"
+            if len(predictions)
+            else "Errors: 0/0"
+        ),
+        ha="right",
+        va="top",
+        transform=ax.transAxes,
+    )
+    ax.legend(loc="upper left")
     fig.tight_layout()
 
     return fig, ax

@@ -128,7 +128,7 @@ def l2_normalize_rows(X) -> np.ndarray:
 
 
 def add_ring_entanglement(circuit: QuantumCircuit) -> None:
-    """Append a CNOT ring, preserving the existing PQF convention."""
+    """Append a CNOT ring."""
 
     n = circuit.num_qubits
 

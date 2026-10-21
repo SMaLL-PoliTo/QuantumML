@@ -1,4 +1,3 @@
-"""VQC circuit construction (Stage 2; no training or estimator logic)."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -11,11 +10,11 @@ import pandas as pd
 from qiskit import QuantumCircuit
 from qiskit.circuit import ParameterVector
 from qiskit.circuit.library import efficient_su2, zz_feature_map
-from qiskit_machine_learning.circuit.library import raw_feature_vector
 from qiskit.primitives import StatevectorEstimator
 from qiskit.quantum_info import SparsePauliOp
 from qiskit_algorithms.optimizers import SPSA
 from qiskit_algorithms.utils import algorithm_globals
+from qiskit_machine_learning.circuit.library import raw_feature_vector
 from scipy.optimize import minimize
 from sklearn.metrics import (
     accuracy_score,
@@ -29,59 +28,54 @@ from sklearn.metrics import (
 
 from thermo_qml.quantum.common import (
     add_ring_entanglement,
+    l2_normalize_rows,
     make_z_observable,
     normalize_quantum_data,
-    l2_normalize_rows,
 )
 
-EncodingType = Literal[
-    'angle',
-    'zz',
-    'dense_angle',
-    'dense_zz',
-    'amplitude'
-    ]
+EncodingType = Literal["angle", "zz", "dense_angle", "dense_zz", "amplitude"]
 
 AnsatzType = Literal[
-    'rx_ry_ring',
-    'ry_rx_ring',
-    'rz_ry_rx_ring',
-    'efficient_su2_rx_ry',
-    'efficient_su2_rz_ry_rx',
-    'ry_ring',
-    'ry_cry_ring'
-    ]
+    "rx_ry_ring",
+    "ry_rx_ring",
+    "rz_ry_rx_ring",
+    "efficient_su2_rx_ry",
+    "efficient_su2_rz_ry_rx",
+    "ry_ring",
+    "ry_cry_ring",
+]
 
-ObservableType = Literal['last_z', 'all_z']
+ObservableType = Literal["last_z", "all_z"]
 
-OptimizerType = Literal['cobyla', 'spsa']
+OptimizerType = Literal["cobyla", "spsa"]
 
 ALLOWED_ANSATZE = [
-    'rx_ry_ring',
-    'ry_rx_ring',
-    'rz_ry_rx_ring',
-    'efficient_su2_rx_ry',
-    'efficient_su2_rz_ry_rx',
-    'ry_ring',
-    'ry_cry_ring'
-    ]
+    "rx_ry_ring",
+    "ry_rx_ring",
+    "rz_ry_rx_ring",
+    "efficient_su2_rx_ry",
+    "efficient_su2_rz_ry_rx",
+    "ry_ring",
+    "ry_cry_ring",
+]
 
 ALLOWED_OBSERVABLES = [
     "last_z",
     "all_z",
 ]
 
+
 @dataclass(frozen=True)
 class VQCConfig:
-    encoding: EncodingType = 'amplitude'
+    encoding: EncodingType = "amplitude"
     uniform_superposition: bool = False
     normalization_margin: float = 0.10
     clip_normalized: bool = False
-    ansatz: AnsatzType = 'rx_ry_ring'
+    ansatz: AnsatzType = "rx_ry_ring"
     num_ansatz_layers: int = 3
     ansatz_entanglement: bool = True
-    observable: ObservableType = 'all_z'
-    optimizer: OptimizerType = 'cobyla'
+    observable: ObservableType = "all_z"
+    optimizer: OptimizerType = "cobyla"
     maxiter: int = 500
     tolerance: float = 1e-6
     random_state: int = 42
@@ -110,7 +104,7 @@ class VQCAnsatz:
     @property
     def num_weights(self) -> int:
         return len(self.weight_parameters)
-    
+
 
 @dataclass(frozen=True)
 class VQCCircuit:
@@ -148,14 +142,8 @@ class VQCLossTracker:
         self.evaluation_count += 1
         self.losses.append(float(loss))
 
-        if verbose and (
-            self.evaluation_count == 1
-            or self.evaluation_count % 10 == 0
-        ):
-            print(
-                f"Evaluation {self.evaluation_count:4d} | "
-                f"BCE loss = {loss:.6f}"
-            )
+        if verbose and (self.evaluation_count == 1 or self.evaluation_count % 10 == 0):
+            print(f"Evaluation {self.evaluation_count:4d} | " f"BCE loss = {loss:.6f}")
 
 
 @dataclass(frozen=True)
@@ -261,35 +249,39 @@ def normalize_vqc_data(
 def build_vqc_encoder(num_features: int, config: VQCConfig):
     """Return encoder, feature parameters, feature-angle factors."""
     if num_features < 1:
-        raise ValueError('num_features must be positive.')
-    if config.encoding not in ('angle', 'zz', 'dense_angle', 'dense_zz', 'amplitude'):
-        raise ValueError(f'Unknown encoding: {config.encoding}')
-    if config.encoding in ('dense_angle', 'dense_zz') and num_features % 2:
-        raise ValueError('Dense encodings require an even number of features.')
-    if config.encoding == 'amplitude' and num_features < 2:
-        raise ValueError('Current amplitude implementation requires >=2 features.')
+        raise ValueError("num_features must be positive.")
+    if config.encoding not in ("angle", "zz", "dense_angle", "dense_zz", "amplitude"):
+        raise ValueError(f"Unknown encoding: {config.encoding}")
+    if config.encoding in ("dense_angle", "dense_zz") and num_features % 2:
+        raise ValueError("Dense encodings require an even number of features.")
+    if config.encoding == "amplitude" and num_features < 2:
+        raise ValueError("Current amplitude implementation requires >=2 features.")
 
-    if config.encoding == 'amplitude':
+    if config.encoding == "amplitude":
         num_qubits = ceil(log2(num_features))
-    elif config.encoding in ('dense_angle', 'dense_zz'):
+    elif config.encoding in ("dense_angle", "dense_zz"):
         num_qubits = num_features // 2
     else:
         num_qubits = num_features
 
     circuit = QuantumCircuit(num_qubits)
-    feature_vector = ParameterVector('Data', num_features)
+    feature_vector = ParameterVector("Data", num_features)
     factors = None
     amplitude_block = None
 
     # The legacy notebook applies optional H layers to angle/ZZ variants only.
-    if config.uniform_superposition and config.encoding in ('angle', 'zz', 'dense_angle'):
+    if config.uniform_superposition and config.encoding in (
+        "angle",
+        "zz",
+        "dense_angle",
+    ):
         for q in range(num_qubits):
             circuit.h(q)
 
     # --------------------------------------------------
     # Angle encoding
     # --------------------------------------------------
-    if config.encoding == 'angle':
+    if config.encoding == "angle":
         for q in range(num_qubits):
             circuit.ry(feature_vector[q], q)
         factors = np.full(num_features, np.pi)
@@ -297,24 +289,22 @@ def build_vqc_encoder(num_features: int, config: VQCConfig):
     # --------------------------------------------------
     # ZZ feature map
     # --------------------------------------------------
-    elif config.encoding == 'zz':
+    elif config.encoding == "zz":
         zz_map = zz_feature_map(
             feature_dimension=num_qubits,
             reps=1,
-            entanglement='linear', 
+            entanglement="linear",
             alpha=np.pi,
-            parameter_prefix='Data'
-            )
-        zz_map = zz_map.assign_parameters(
-            dict(zip(zz_map.parameters, feature_vector))
-            )
+            parameter_prefix="Data",
+        )
+        zz_map = zz_map.assign_parameters(dict(zip(zz_map.parameters, feature_vector)))
         circuit.compose(zz_map, inplace=True)
         factors = np.full(num_features, np.pi)
 
     # --------------------------------------------------
     # Dense angle encoding
     # --------------------------------------------------
-    elif config.encoding == 'dense_angle':
+    elif config.encoding == "dense_angle":
         for q in range(num_qubits):
             circuit.ry(feature_vector[2 * q], q)
             circuit.rz(feature_vector[2 * q + 1], q)
@@ -323,21 +313,18 @@ def build_vqc_encoder(num_features: int, config: VQCConfig):
     # --------------------------------------------------
     # Dense ZZ encoding
     # --------------------------------------------------
-    elif config.encoding == 'dense_zz':
-        for first, prefix in ((0, 'DataA'), (num_qubits, 'DataB')):
+    elif config.encoding == "dense_zz":
+        for first, prefix in ((0, "DataA"), (num_qubits, "DataB")):
             zz_map = zz_feature_map(
                 feature_dimension=num_qubits,
                 reps=1,
-                entanglement='linear',
+                entanglement="linear",
                 alpha=2,
-                parameter_prefix=prefix
-                )
+                parameter_prefix=prefix,
+            )
             zz_map = zz_map.assign_parameters(
-                dict(zip(
-                    zz_map.parameters,
-                    feature_vector[first:first + num_qubits]
-                    ))
-                    )
+                dict(zip(zz_map.parameters, feature_vector[first : first + num_qubits]))
+            )
             circuit.compose(zz_map, inplace=True)
             if first == 0:
                 circuit.barrier()
@@ -346,10 +333,12 @@ def build_vqc_encoder(num_features: int, config: VQCConfig):
     # --------------------------------------------------
     # Amplitude encoding
     # --------------------------------------------------
-    elif config.encoding == 'amplitude':
-        amplitude_block = raw_feature_vector(2 ** num_qubits)
-        mapping = {p: (feature_vector[i] if i < num_features else 0.0)
-                   for i, p in enumerate(amplitude_block.parameters)}
+    elif config.encoding == "amplitude":
+        amplitude_block = raw_feature_vector(2**num_qubits)
+        mapping = {
+            p: (feature_vector[i] if i < num_features else 0.0)
+            for i, p in enumerate(amplitude_block.parameters)
+        }
         circuit.compose(amplitude_block.assign_parameters(mapping), inplace=True)
 
     result = VQCEncoding(
@@ -359,7 +348,7 @@ def build_vqc_encoder(num_features: int, config: VQCConfig):
         num_qubits=num_qubits,
         encoding=config.encoding,
         angle_factors=factors,
-        amplitude_block=amplitude_block
+        amplitude_block=amplitude_block,
     )
 
     if config.verbose:
@@ -394,8 +383,7 @@ def encode_vqc_data(
 
     if X.shape[1] != encoding.num_features:
         raise ValueError(
-            f"Expected {encoding.num_features} features, "
-            f"received {X.shape[1]}."
+            f"Expected {encoding.num_features} features, " f"received {X.shape[1]}."
         )
 
     if not np.all(np.isfinite(X)):
@@ -422,8 +410,7 @@ def encode_vqc_data(
     else:
         if encoding.angle_factors is None:
             raise ValueError(
-                "Angle factors are missing for "
-                f"encoding {encoding.encoding!r}."
+                "Angle factors are missing for " f"encoding {encoding.encoding!r}."
             )
 
         X_encoded = X * encoding.angle_factors
@@ -434,44 +421,47 @@ def encode_vqc_data(
 def build_vqc_ansatz(num_qubits: int, config: VQCConfig):
     """Return ansatz circuit and trainable ParameterVector."""
     if num_qubits < 1 or config.num_ansatz_layers < 1:
-        raise ValueError('At least one qubit and one ansatz layer required.')
+        raise ValueError("At least one qubit and one ansatz layer required.")
     valid = ALLOWED_ANSATZE
     if config.ansatz not in valid:
-        raise ValueError(f'Unknown ansatz: {config.ansatz}')
-    if config.ansatz == 'ry_cry_ring' and num_qubits < 2:
-        raise ValueError('Ry+CRy needs at least two qubits.')
+        raise ValueError(f"Unknown ansatz: {config.ansatz}")
+    if config.ansatz == "ry_cry_ring" and num_qubits < 2:
+        raise ValueError("Ry+CRy needs at least two qubits.")
 
     circuit = QuantumCircuit(num_qubits)
     layers = config.num_ansatz_layers
 
-    if config.ansatz.startswith('efficient_su2_'):
+    if config.ansatz.startswith("efficient_su2_"):
         gates = (
-            ['rx', 'ry'] if config.ansatz == 'efficient_su2_rx_ry'
-            else ['rz', 'ry', 'rx']
-            )
-        weights = ParameterVector('Weights', len(gates) * num_qubits * (layers + 1))
+            ["rx", "ry"]
+            if config.ansatz == "efficient_su2_rx_ry"
+            else ["rz", "ry", "rx"]
+        )
+        weights = ParameterVector("Weights", len(gates) * num_qubits * (layers + 1))
         # Preserve the IBM circular pattern; an empty edge list disables CX gates.
         ansatz = efficient_su2(
             num_qubits=num_qubits,
             su2_gates=gates,
-            entanglement=('circular' if config.ansatz_entanglement else []),
+            entanglement=("circular" if config.ansatz_entanglement else []),
             reps=layers,
             skip_final_rotation_layer=False,
-            parameter_prefix='Weights'
-            )
+            parameter_prefix="Weights",
+        )
         ansatz = ansatz.assign_parameters(dict(zip(ansatz.parameters, weights)))
         circuit.compose(ansatz, inplace=True)
 
     else:
         rotations = {
-            'rx_ry_ring': ('rx', 'ry'),
-            'ry_rx_ring': ('ry', 'rx'),
-            'rz_ry_rx_ring': ('rz', 'ry', 'rx'),
-            'ry_ring': ('ry',),
-            'ry_cry_ring': ('ry',),
+            "rx_ry_ring": ("rx", "ry"),
+            "ry_rx_ring": ("ry", "rx"),
+            "rz_ry_rx_ring": ("rz", "ry", "rx"),
+            "ry_ring": ("ry",),
+            "ry_cry_ring": ("ry",),
         }[config.ansatz]
-        n_per_layer = num_qubits * (2 if config.ansatz == 'ry_cry_ring' else len(rotations))
-        weights = ParameterVector('Weights', n_per_layer * layers)
+        n_per_layer = num_qubits * (
+            2 if config.ansatz == "ry_cry_ring" else len(rotations)
+        )
+        weights = ParameterVector("Weights", n_per_layer * layers)
 
         for layer in range(layers):
             offset = layer * n_per_layer
@@ -480,13 +470,11 @@ def build_vqc_ansatz(num_qubits: int, config: VQCConfig):
                     index = offset + q * len(rotations) + i
                     getattr(circuit, gate)(weights[index], q)
             if config.ansatz_entanglement:
-                if config.ansatz == 'ry_cry_ring':
+                if config.ansatz == "ry_cry_ring":
                     for q in range(num_qubits):
                         circuit.cry(
-                            weights[offset + num_qubits + q],
-                            q,
-                            (q + 1) % num_qubits
-                            )
+                            weights[offset + num_qubits + q], q, (q + 1) % num_qubits
+                        )
                 else:
                     add_ring_entanglement(circuit)
             if layer < layers - 1:
@@ -518,9 +506,7 @@ def build_vqc_circuit(
     """Construct the complete VQC from an existing encoder."""
 
     if encoding.encoding != config.encoding:
-        raise ValueError(
-            "Encoding mismatch between VQCEncoding and VQCConfig."
-        )
+        raise ValueError("Encoding mismatch between VQCEncoding and VQCConfig.")
 
     # 1. Build the variational ansatz
     ansatz = build_vqc_ansatz(
@@ -540,38 +526,29 @@ def build_vqc_circuit(
     )
 
     # 4. Verify parameter consistency
-    expected_parameters = (
-        set(encoding.feature_parameters)
-        | set(ansatz.weight_parameters)
+    expected_parameters = set(encoding.feature_parameters) | set(
+        ansatz.weight_parameters
     )
 
     if set(circuit.parameters) != expected_parameters:
         raise ValueError(
-            "Circuit parameters do not match feature and "
-            "weight parameters."
+            "Circuit parameters do not match feature and " "weight parameters."
         )
 
     # 5. Compute the parameter mapping only once
     parameter_order = list(circuit.parameters)
 
     parameter_positions = {
-        parameter: index
-        for index, parameter in enumerate(parameter_order)
+        parameter: index for index, parameter in enumerate(parameter_order)
     }
 
     feature_indices = np.array(
-        [
-            parameter_positions[parameter]
-            for parameter in encoding.feature_parameters
-        ],
+        [parameter_positions[parameter] for parameter in encoding.feature_parameters],
         dtype=int,
     )
 
     weight_indices = np.array(
-        [
-            parameter_positions[parameter]
-            for parameter in ansatz.weight_parameters
-        ],
+        [parameter_positions[parameter] for parameter in ansatz.weight_parameters],
         dtype=int,
     )
 
@@ -622,14 +599,12 @@ def build_parameter_matrix(
 
     if X.shape[1] != vqc.num_features:
         raise ValueError(
-            f"Expected {vqc.num_features} features, "
-            f"received {X.shape[1]}."
+            f"Expected {vqc.num_features} features, " f"received {X.shape[1]}."
         )
 
     if weights.size != vqc.num_weights:
         raise ValueError(
-            f"Expected {vqc.num_weights} weights, "
-            f"received {weights.size}."
+            f"Expected {vqc.num_weights} weights, " f"received {weights.size}."
         )
 
     if not np.all(np.isfinite(X)):
@@ -704,16 +679,13 @@ def expectation_values(
 
         if chunk_values.size != stop - start:
             raise RuntimeError(
-                "Estimator returned an unexpected number "
-                "of expectation values."
+                "Estimator returned an unexpected number " "of expectation values."
             )
 
         values[start:stop] = chunk_values
 
     if not np.all(np.isfinite(values)):
-        raise ValueError(
-            "Estimator returned non-finite expectation values."
-        )
+        raise ValueError("Estimator returned non-finite expectation values.")
 
     return values
 
@@ -815,11 +787,13 @@ def make_vqc_objective(
             chunk_size=chunk_size,
         )
 
-        loss = float(log_loss(
-            y_train,
-            probabilities,
-            labels=[0, 1],
-        ))
+        loss = float(
+            log_loss(
+                y_train,
+                probabilities,
+                labels=[0, 1],
+            )
+        )
 
         tracker.record(loss, verbose=verbose)
 
@@ -870,9 +844,7 @@ def fit_vqc(
     # 1. Validate configuration
     # --------------------------------------------------
     if config.optimizer not in ("cobyla", "spsa"):
-        raise ValueError(
-            f"Unknown VQC optimizer: {config.optimizer!r}"
-        )
+        raise ValueError(f"Unknown VQC optimizer: {config.optimizer!r}")
 
     if config.maxiter < 1:
         raise ValueError("maxiter must be positive.")
@@ -892,10 +864,14 @@ def fit_vqc(
             config,
         )
 
-    initial_weights = np.asarray(
-        initial_weights,
-        dtype=float,
-    ).reshape(-1).copy()
+    initial_weights = (
+        np.asarray(
+            initial_weights,
+            dtype=float,
+        )
+        .reshape(-1)
+        .copy()
+    )
 
     if initial_weights.size != vqc.num_weights:
         raise ValueError(
@@ -1002,18 +978,10 @@ def fit_vqc(
             dtype=float,
         ),
         optimizer=config.optimizer,
-        optimization_success=(
-            bool(success) if success is not None else None
-        ),
+        optimization_success=(bool(success) if success is not None else None),
         n_function_evaluations=tracker.evaluation_count,
-        n_iterations=(
-            int(n_iterations)
-            if n_iterations is not None
-            else None
-        ),
-        optimization_message=(
-            str(message) if message is not None else None
-        ),
+        n_iterations=(int(n_iterations) if n_iterations is not None else None),
+        optimization_message=(str(message) if message is not None else None),
     )
 
     # --------------------------------------------------
@@ -1061,9 +1029,7 @@ def evaluate_vqc(
     """
 
     if subset not in {"train", "val", "test"}:
-        raise ValueError(
-            "subset must be 'train', 'val', or 'test'."
-        )
+        raise ValueError("subset must be 'train', 'val', or 'test'.")
 
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=int).ravel()
@@ -1073,9 +1039,7 @@ def evaluate_vqc(
         raise ValueError("X must be two-dimensional.")
 
     if not (len(X) == len(y) == len(formulas)):
-        raise ValueError(
-            "X, y and formulas must have matching rows."
-        )
+        raise ValueError("X, y and formulas must have matching rows.")
 
     if len(X) == 0:
         raise ValueError("Cannot evaluate an empty dataset.")
@@ -1102,46 +1066,32 @@ def evaluate_vqc(
     metrics = {
         "accuracy": float(accuracy_score(y, y_pred)),
         "bce": float(log_loss(y, y_score, labels=[0, 1])),
-        "precision": float(
-            precision_score(y, y_pred, zero_division=0)
-        ),
-        "recall": float(
-            recall_score(y, y_pred, zero_division=0)
-        ),
-        "f1": float(
-            f1_score(y, y_pred, zero_division=0)
-        ),
+        "precision": float(precision_score(y, y_pred, zero_division=0)),
+        "recall": float(recall_score(y, y_pred, zero_division=0)),
+        "f1": float(f1_score(y, y_pred, zero_division=0)),
     }
 
     # ROC-AUC is undefined for a single-class subset.
     if np.unique(y).size == 2:
-        metrics["roc_auc"] = float(
-            roc_auc_score(y, y_score)
-        )
-        metrics["pr_auc"] = float(
-            average_precision_score(y, y_score)
-        )
+        metrics["roc_auc"] = float(roc_auc_score(y, y_score))
+        metrics["pr_auc"] = float(average_precision_score(y, y_score))
     else:
         metrics["roc_auc"] = float("nan")
         metrics["pr_auc"] = float("nan")
 
     # 4. Per-sample prediction table
-    predictions = pd.DataFrame({
-        "formula": formulas,
-        "true_label": y,
-        "pred_label": y_pred,
-        "prob_label_1": y_score,
-    })
-
-    predictions["correct"] = (
-        predictions["true_label"]
-        == predictions["pred_label"]
+    predictions = pd.DataFrame(
+        {
+            "formula": formulas,
+            "true_label": y,
+            "pred_label": y_pred,
+            "prob_label_1": y_score,
+        }
     )
 
-    predictions = (
-        predictions.sort_values("prob_label_1")
-        .reset_index(drop=True)
-    )
+    predictions["correct"] = predictions["true_label"] == predictions["pred_label"]
+
+    predictions = predictions.sort_values("prob_label_1").reset_index(drop=True)
 
     # 5. Reporting
     if verbose:

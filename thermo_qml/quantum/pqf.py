@@ -19,7 +19,6 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
-    classification_report,
     f1_score,
     log_loss,
     precision_score,
@@ -47,12 +46,12 @@ EncodingType = Literal[
 ObservableType = Literal[
     "last_z",  # Z on qubit q=0, i.e. II...IZ
     "all_z",  # Z on all qubits, i.e. ZZ...ZZ
-    "pauli_expansion",  # Complete Pauli expansion up to max_Pauli_weight (1 or 2), excluding the identity
+    "pauli_expansion",  # Complete Pauli expansion up to max_Pauli_weight (1, 2, or 3), excluding the identity
 ]
 
 ProjectedClassicalModel = Literal[
     "logistic_regression",
-    "gradient_boosting",
+    "xgboost",
 ]
 
 ALLOWED_OBSERVABLES = [
@@ -229,6 +228,7 @@ def build_pqf_encoder(
         )
         zz_map = zz_map.assign_parameters(dict(zip(zz_map.parameters, feature_vector)))
         circuit.compose(zz_map, inplace=True)
+        add_ring_entanglement(circuit)
         factors = np.full(num_features, np.pi)
 
     # --------------------------------------------------
@@ -262,6 +262,7 @@ def build_pqf_encoder(
             circuit.compose(zz_map, inplace=True)
             if first == 0:
                 circuit.barrier()
+        add_ring_entanglement(circuit)
         factors = np.full(num_features, np.pi)
 
     # --------------------------------------------------
@@ -396,8 +397,8 @@ def build_pqf_observables(
         )
 
     elif config.observable == "pauli_expansion":
-        if config.max_pauli_weight not in (1, 2):
-            raise ValueError("max_pauli_weight must currently be 1 or 2.")
+        if config.max_pauli_weight not in (1, 2, 3):
+            raise ValueError("max_pauli_weight must currently be 1, 2, or 3.")
 
         pauli_axes = ("X", "Y", "Z")
         pauli_strings = []
@@ -701,7 +702,7 @@ def make_projected_classifier(
             ]
         )
 
-    if config.projected_classical_model == "gradient_boosting":
+    if config.projected_classical_model == "xgboost":
         return Pipeline(
             [
                 (
