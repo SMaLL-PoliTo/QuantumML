@@ -23,15 +23,18 @@ split:
   verbose: true
 
 vqc:
-  encoding: amplitude
+  encoding: angle
   uniform_superposition: false
 
   normalization_margin: 0.10
-  clip_normalized: false
+  clip_normalized: true
 
-  ansatz: rx_ry_ring
+  ansatz: ry               # ry | rx_ry | ry_rx | rz_ry_rx | efficient_su2_rx_ry | efficient_su2_rz_ry_rx
   num_ansatz_layers: 3
   ansatz_entanglement: true
+  ansatz_entanglement_topology: star   # ring | star
+  ansatz_entanglement_gate: cx         # cx | cz | cry
+  evaluation_backend: cached_state    # estimator | cached_state
 
   observable: all_z
 

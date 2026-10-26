@@ -129,17 +129,67 @@ def l2_normalize_rows(X) -> np.ndarray:
     return X / norms
 
 
-def add_ring_entanglement(circuit: QuantumCircuit) -> None:
-    """Append a CNOT ring."""
+def entanglement_edges(
+    num_qubits: int,
+    topology: Literal["ring", "star"] = "ring",
+    *,
+    center: int | None = None,
+) -> list[tuple[int, int]]:
+    """Directed entanglement edges; star leaves control the middle qubit."""
+    if num_qubits < 1:
+        raise ValueError("num_qubits must be positive.")
+    if topology not in ("ring", "star"):
+        raise ValueError(f"Unknown entanglement topology: {topology!r}")
+    if topology == "ring":
+        if num_qubits == 1:
+            return []
+        if num_qubits == 2:
+            return [(0, 1)]
+        return [(q, (q + 1) % num_qubits) for q in range(num_qubits)]
+    if center is None:
+        center = num_qubits // 2
+    if not 0 <= center < num_qubits:
+        raise ValueError("Star center is outside the circuit.")
+    return [(q, center) for q in range(num_qubits) if q != center]
 
-    n = circuit.num_qubits
 
-    if n == 2:
-        circuit.cx(0, 1)
+def ring_entanglement_edges(num_qubits: int) -> list[tuple[int, int]]:
+    """Backward-compatible edge helper."""
+    return entanglement_edges(num_qubits, "ring")
 
-    elif n > 2:
-        for q in range(n):
-            circuit.cx(q, (q + 1) % n)
+
+def add_entanglement(
+    circuit: QuantumCircuit,
+    *,
+    topology: Literal["ring", "star"] = "ring",
+    gate: Literal["cx", "cz", "cry"] = "cx",
+    angles=None,
+    center: int | None = None,
+) -> None:
+    """Apply literal CX/CZ or trainable CRy along directed edges."""
+    if gate not in ("cx", "cz", "cry"):
+        raise ValueError(f"Unsupported entanglement gate: {gate!r}")
+    edges = entanglement_edges(circuit.num_qubits, topology, center=center)
+    if gate == "cry":
+        if angles is None or len(angles) != len(edges):
+            raise ValueError(f"CRy requires exactly {len(edges)} angles.")
+        for (control, target), angle in zip(edges, angles):
+            circuit.cry(angle, control, target)
+    else:
+        if angles is not None:
+            raise ValueError(f"{gate.upper()} does not accept angle parameters.")
+        for control, target in edges:
+            getattr(circuit, gate)(control, target)
+
+
+def add_ring_entanglement(
+    circuit: QuantumCircuit,
+    *,
+    gate: Literal["cx", "cz", "cry"] = "cx",
+    angles=None,
+) -> None:
+    """Backward-compatible ring helper (defaults to the original CX ring)."""
+    add_entanglement(circuit, topology="ring", gate=gate, angles=angles)
 
 
 def make_z_observable(

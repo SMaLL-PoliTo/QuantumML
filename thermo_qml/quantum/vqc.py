@@ -11,7 +11,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import ParameterVector
 from qiskit.circuit.library import efficient_su2, zz_feature_map
 from qiskit.primitives import StatevectorEstimator
-from qiskit.quantum_info import SparsePauliOp
+from qiskit.quantum_info import Operator, SparsePauliOp, Statevector
 from qiskit_algorithms.optimizers import SPSA
 from qiskit_algorithms.utils import algorithm_globals
 from qiskit_machine_learning.circuit.library import raw_feature_vector
@@ -27,7 +27,8 @@ from sklearn.metrics import (
 )
 
 from thermo_qml.quantum.common import (
-    add_ring_entanglement,
+    add_entanglement,
+    entanglement_edges,
     l2_normalize_rows,
     make_z_observable,
     normalize_quantum_data,
@@ -36,27 +37,27 @@ from thermo_qml.quantum.common import (
 EncodingType = Literal["angle", "zz", "dense_angle", "dense_zz", "amplitude"]
 
 AnsatzType = Literal[
-    "rx_ry_ring",
-    "ry_rx_ring",
-    "rz_ry_rx_ring",
+    "ry",
+    "rx_ry",
+    "ry_rx",
+    "rz_ry_rx",
     "efficient_su2_rx_ry",
     "efficient_su2_rz_ry_rx",
-    "ry_ring",
-    "ry_cry_ring",
 ]
 
+EntanglementTopology = Literal["ring", "star"]
+EntanglementGate = Literal["cx", "cz", "cry"]
+EvaluationBackend = Literal["estimator", "cached_state"]
 ObservableType = Literal["last_z", "all_z"]
-
 OptimizerType = Literal["cobyla", "spsa"]
 
 ALLOWED_ANSATZE = [
-    "rx_ry_ring",
-    "ry_rx_ring",
-    "rz_ry_rx_ring",
+    "rx_ry",
+    "ry_rx",
+    "rz_ry_rx",
+    "ry",
     "efficient_su2_rx_ry",
     "efficient_su2_rz_ry_rx",
-    "ry_ring",
-    "ry_cry_ring",
 ]
 
 ALLOWED_OBSERVABLES = [
@@ -71,9 +72,12 @@ class VQCConfig:
     uniform_superposition: bool = False
     normalization_margin: float = 0.10
     clip_normalized: bool = False
-    ansatz: AnsatzType = "rx_ry_ring"
+    ansatz: AnsatzType = "rx_ry"
     num_ansatz_layers: int = 3
     ansatz_entanglement: bool = True
+    ansatz_entanglement_topology: EntanglementTopology = "ring"
+    ansatz_entanglement_gate: EntanglementGate = "cx"
+    evaluation_backend: EvaluationBackend = "estimator"
     observable: ObservableType = "all_z"
     optimizer: OptimizerType = "cobyla"
     maxiter: int = 500
@@ -120,6 +124,9 @@ class VQCCircuit:
     # Precomputed parameter positions
     feature_indices: np.ndarray
     weight_indices: np.ndarray
+    encoding_circuit: QuantumCircuit | None = None
+    ansatz_circuit: QuantumCircuit | None = None
+    evaluation_backend: EvaluationBackend = "estimator"
 
     @property
     def num_weights(self) -> int:
@@ -418,85 +425,106 @@ def encode_vqc_data(
     return X_encoded
 
 
-def build_vqc_ansatz(num_qubits: int, config: VQCConfig):
-    """Return ansatz circuit and trainable ParameterVector."""
+def build_vqc_ansatz(num_qubits: int, config: VQCConfig) -> VQCAnsatz:
+    """Build independent rotation, connectivity and two-qubit-gate choices."""
     if num_qubits < 1 or config.num_ansatz_layers < 1:
         raise ValueError("At least one qubit and one ansatz layer required.")
-    valid = ALLOWED_ANSATZE
-    if config.ansatz not in valid:
-        raise ValueError(f"Unknown ansatz: {config.ansatz}")
-    if config.ansatz == "ry_cry_ring" and num_qubits < 2:
-        raise ValueError("Ry+CRy needs at least two qubits.")
+    if config.ansatz not in ALLOWED_ANSATZE:
+        raise ValueError(f"Unknown ansatz: {config.ansatz!r}")
+    if config.ansatz_entanglement_topology not in ("ring", "star"):
+        raise ValueError("Unknown entanglement topology.")
+    if config.ansatz_entanglement_gate not in ("cx", "cz", "cry"):
+        raise ValueError("Unknown entanglement gate.")
+    if (
+        config.ansatz_entanglement
+        and config.ansatz_entanglement_topology == "star"
+        and num_qubits < 2
+    ):
+        raise ValueError("Star entanglement requires two or more qubits.")
 
-    circuit = QuantumCircuit(num_qubits)
+    efficient = config.ansatz.startswith("efficient_su2_")
+    rotations = {
+        "ry": ("ry",),
+        "rx_ry": ("rx", "ry"),
+        "ry_rx": ("ry", "rx"),
+        "rz_ry_rx": ("rz", "ry", "rx"),
+        "efficient_su2_rx_ry": ("rx", "ry"),
+        "efficient_su2_rz_ry_rx": ("rz", "ry", "rx"),
+    }[config.ansatz]
     layers = config.num_ansatz_layers
+    edges = (
+        entanglement_edges(num_qubits, config.ansatz_entanglement_topology)
+        if config.ansatz_entanglement
+        else []
+    )
+    cry_per_layer = (
+        len(edges)
+        if config.ansatz_entanglement and config.ansatz_entanglement_gate == "cry"
+        else 0
+    )
+    rotation_count = len(rotations) * num_qubits
+    weight_count = rotation_count * (layers + int(efficient)) + cry_per_layer * layers
+    weights = ParameterVector("Weights", weight_count)
+    circuit = QuantumCircuit(num_qubits)
 
-    if config.ansatz.startswith("efficient_su2_"):
-        gates = (
-            ["rx", "ry"]
-            if config.ansatz == "efficient_su2_rx_ry"
-            else ["rz", "ry", "rx"]
+    # The original Qiskit circular CX implementation retains its layout.
+    if efficient and (
+        not config.ansatz_entanglement
+        or (
+            config.ansatz_entanglement_topology == "ring"
+            and config.ansatz_entanglement_gate == "cx"
         )
-        weights = ParameterVector("Weights", len(gates) * num_qubits * (layers + 1))
-        # Preserve the IBM circular pattern; an empty edge list disables CX gates.
-        ansatz = efficient_su2(
+    ):
+        original = efficient_su2(
             num_qubits=num_qubits,
-            su2_gates=gates,
-            entanglement=("circular" if config.ansatz_entanglement else []),
+            su2_gates=list(rotations),
+            entanglement=("circular" if edges else []),
             reps=layers,
             skip_final_rotation_layer=False,
             parameter_prefix="Weights",
         )
-        ansatz = ansatz.assign_parameters(dict(zip(ansatz.parameters, weights)))
-        circuit.compose(ansatz, inplace=True)
-
+        original = original.assign_parameters(dict(zip(original.parameters, weights)))
+        circuit.compose(original, inplace=True)
     else:
-        rotations = {
-            "rx_ry_ring": ("rx", "ry"),
-            "ry_rx_ring": ("ry", "rx"),
-            "rz_ry_rx_ring": ("rz", "ry", "rx"),
-            "ry_ring": ("ry",),
-            "ry_cry_ring": ("ry",),
-        }[config.ansatz]
-        if config.ansatz == "ry_cry_ring":
-            n_per_layer = num_qubits * (2 if config.ansatz_entanglement else 1)
-        else:
-            n_per_layer = num_qubits * len(rotations)
-        weights = ParameterVector("Weights", n_per_layer * layers)
-
-        for layer in range(layers):
-            offset = layer * n_per_layer
+        index = 0
+        total_rotation_blocks = layers + int(efficient)
+        for layer in range(total_rotation_blocks):
             for q in range(num_qubits):
-                for i, gate in enumerate(rotations):
-                    index = offset + q * len(rotations) + i
+                for gate in rotations:
                     getattr(circuit, gate)(weights[index], q)
-            if config.ansatz_entanglement:
-                if config.ansatz == "ry_cry_ring":
-                    for q in range(num_qubits):
-                        circuit.cry(
-                            weights[offset + num_qubits + q], q, (q + 1) % num_qubits
-                        )
-                else:
-                    add_ring_entanglement(circuit)
-            if layer < layers - 1:
+                    index += 1
+            if layer < layers and edges:
+                angles = None
+                if cry_per_layer:
+                    angles = weights[index : index + cry_per_layer]
+                    index += cry_per_layer
+                add_entanglement(
+                    circuit,
+                    topology=config.ansatz_entanglement_topology,
+                    gate=config.ansatz_entanglement_gate,
+                    angles=angles,
+                )
+            if layer < total_rotation_blocks - 1:
                 circuit.barrier()
+        if index != weight_count:
+            raise RuntimeError("Ansatz parameter allocation mismatch.")
 
     result = VQCAnsatz(
         circuit=circuit,
         weight_parameters=weights,
         num_qubits=num_qubits,
         ansatz=config.ansatz,
-        num_layers=config.num_ansatz_layers,
+        num_layers=layers,
     )
-
     if config.verbose:
         print("\n--- VQC ANSATZ ---")
         print(f"Ansatz:             {result.ansatz}")
-        print(f"Number of qubits:   {result.num_qubits}")
-        print(f"Number of layers:   {result.num_layers}")
+        print(f"Entanglement:       {config.ansatz_entanglement}")
+        print(
+            f"Topology / gate:    {config.ansatz_entanglement_topology} / {config.ansatz_entanglement_gate}"
+        )
         print(f"Trainable weights:  {result.num_weights}")
         print(f"Circuit depth:      {result.circuit.depth()}")
-
     return result
 
 
@@ -508,6 +536,8 @@ def build_vqc_circuit(
 
     if encoding.encoding != config.encoding:
         raise ValueError("Encoding mismatch between VQCEncoding and VQCConfig.")
+    if config.evaluation_backend not in ("estimator", "cached_state"):
+        raise ValueError(f"Unknown evaluation backend: {config.evaluation_backend!r}")
 
     # 1. Build the variational ansatz
     ansatz = build_vqc_ansatz(
@@ -567,6 +597,9 @@ def build_vqc_circuit(
         angle_factors=encoding.angle_factors,
         feature_indices=feature_indices,
         weight_indices=weight_indices,
+        encoding_circuit=encoding.circuit.copy(),
+        ansatz_circuit=ansatz.circuit.copy(),
+        evaluation_backend=config.evaluation_backend,
     )
 
     if config.verbose:
@@ -627,12 +660,98 @@ def build_parameter_matrix(
     return parameter_matrix
 
 
+@dataclass(frozen=True)
+class CachedStateEvaluator:
+    """Precomputed feature states for exact, batched noiseless evaluation.
+
+    For each parameter vector, the small ansatz unitary is constructed once
+    and applied to the full (n_samples, 2**num_qubits) state matrix.
+    """
+
+    states: np.ndarray
+    ansatz_circuit: QuantumCircuit
+    weight_parameters: ParameterVector
+    observable_diagonal: np.ndarray
+
+    def expectation_values(self, weights: np.ndarray) -> np.ndarray:
+        weights = np.asarray(weights, dtype=float).reshape(-1)
+        if (
+            len(weights) != len(self.weight_parameters)
+            or not np.isfinite(weights).all()
+        ):
+            raise ValueError("Invalid or non-finite VQC weights.")
+        bound = self.ansatz_circuit.assign_parameters(
+            dict(zip(self.weight_parameters, weights)), inplace=False
+        )
+        # Once per optimizer evaluation, not once per training observation.
+        unitary = Operator(bound).data
+        evolved = self.states @ unitary.T
+        expectations = np.abs(evolved) ** 2 @ self.observable_diagonal
+        return np.asarray(expectations, dtype=float).reshape(-1)
+
+
+def prepare_cached_state_evaluator(
+    X: np.ndarray,
+    vqc: VQCCircuit,
+    *,
+    max_unitary_qubits: int = 8,
+) -> CachedStateEvaluator:
+    """Cache the encoded states. Call once before optimization.
+
+    The dense-unitary path is intended for small, noiseless statevectors;
+    use the estimator backend for larger circuits or noisy hardware.
+    """
+    X = np.asarray(X, dtype=float)
+    if X.ndim != 2 or X.shape[1] != vqc.num_features or not np.isfinite(X).all():
+        raise ValueError("Invalid encoding-ready feature matrix.")
+    if vqc.num_qubits > max_unitary_qubits:
+        raise ValueError(
+            f"cached_state uses a dense ansatz matrix and supports at most "
+            f"{max_unitary_qubits} qubits; use the estimator backend instead."
+        )
+    if vqc.ansatz_circuit is None or vqc.encoding_circuit is None:
+        raise ValueError("Rebuild VQC with build_vqc_circuit() to enable caching.")
+    dimension = 1 << vqc.num_qubits
+    if vqc.encoding == "amplitude":
+        if X.shape[1] > dimension or not np.allclose(
+            np.linalg.norm(X, axis=1), 1.0, rtol=1e-8, atol=1e-8
+        ):
+            raise ValueError(
+                "Amplitude encoding needs normalized vectors within state dimension."
+            )
+        states = np.zeros((len(X), dimension), dtype=complex)
+        states[:, : X.shape[1]] = X
+    else:
+        states = np.empty((len(X), dimension), dtype=complex)
+        for i, sample in enumerate(X):
+            bound_encoder = vqc.encoding_circuit.assign_parameters(
+                dict(zip(vqc.feature_parameters, sample)), inplace=False
+            )
+            states[i] = Statevector.from_instruction(bound_encoder).data
+
+    observable = vqc.observable.to_matrix()
+    diagonal = np.diag(observable)
+    if not np.allclose(observable, np.diag(diagonal), rtol=0, atol=1e-12):
+        raise ValueError("cached_state currently supports diagonal observables only.")
+    if not np.allclose(diagonal.imag, 0, rtol=0, atol=1e-12):
+        raise ValueError("Observable must be Hermitian and real diagonal.")
+    return CachedStateEvaluator(
+        states=states,
+        ansatz_circuit=vqc.ansatz_circuit,
+        weight_parameters=vqc.weight_parameters,
+        observable_diagonal=diagonal.real,
+    )
+
+
 def expectation_values(
     X: np.ndarray,
     weights: np.ndarray,
     vqc: VQCCircuit,
-    estimator: StatevectorEstimator,
+    estimator: StatevectorEstimator | None = None,
     chunk_size: int | None = None,
+    *,
+    backend: EvaluationBackend | None = None,
+    cached_evaluator: CachedStateEvaluator | None = None,
 ) -> np.ndarray:
     """
     Evaluate VQC observable expectations for encoded samples.
@@ -640,6 +759,11 @@ def expectation_values(
     X must already have passed through encode_vqc_data().
     The estimator is created externally and can be reused.
     """
+    active_backend = backend or vqc.evaluation_backend
+    if active_backend not in ("estimator", "cached_state"):
+        raise ValueError(f"Unknown evaluation backend: {active_backend!r}")
+    if cached_evaluator is not None and active_backend != "cached_state":
+        raise ValueError("cached_evaluator requires backend='cached_state'.")
     X = np.asarray(X, dtype=float)
 
     if X.ndim != 2:
@@ -652,6 +776,15 @@ def expectation_values(
 
     if n_samples == 0:
         return np.empty(0, dtype=float)
+
+    if active_backend == "cached_state":
+        cache = cached_evaluator or prepare_cached_state_evaluator(X, vqc)
+        if cache.states.shape[0] != n_samples:
+            raise ValueError("Cached states do not match sample count.")
+        return cache.expectation_values(weights)
+
+    if estimator is None:
+        estimator = StatevectorEstimator()
 
     if chunk_size is None:
         chunk_size = n_samples
@@ -697,8 +830,11 @@ def predict_probabilities(
     X: np.ndarray,
     weights: np.ndarray,
     vqc: VQCCircuit,
-    estimator: StatevectorEstimator,
+    estimator: StatevectorEstimator | None = None,
     chunk_size: int | None = None,
+    *,
+    backend: EvaluationBackend | None = None,
+    cached_evaluator: CachedStateEvaluator | None = None,
 ) -> np.ndarray:
     """Predict class-1 probabilities from VQC expectations."""
 
@@ -708,6 +844,8 @@ def predict_probabilities(
         vqc=vqc,
         estimator=estimator,
         chunk_size=chunk_size,
+        backend=backend,
+        cached_evaluator=cached_evaluator,
     )
 
     probabilities = (1.0 - exp_values) / 2.0
@@ -748,11 +886,12 @@ def make_vqc_objective(
     X_train: np.ndarray,
     y_train: np.ndarray,
     vqc: VQCCircuit,
-    estimator: StatevectorEstimator,
+    estimator: StatevectorEstimator | None,
     tracker: VQCLossTracker,
     *,
     chunk_size: int | None = None,
     verbose: bool = False,
+    cached_evaluator: CachedStateEvaluator | None = None,
 ) -> Callable[[np.ndarray], float]:
     """
     Create a full-batch VQC training objective.
@@ -781,6 +920,10 @@ def make_vqc_objective(
     if not np.all(np.isin(y_train, [0, 1])):
         raise ValueError("Training labels must be binary.")
 
+    # Also cache once when users construct the objective directly, outside fit_vqc.
+    if vqc.evaluation_backend == "cached_state" and cached_evaluator is None:
+        cached_evaluator = prepare_cached_state_evaluator(X_train, vqc)
+
     def objective(weights: np.ndarray) -> float:
         probabilities = predict_probabilities(
             X=X_train,
@@ -788,6 +931,7 @@ def make_vqc_objective(
             vqc=vqc,
             estimator=estimator,
             chunk_size=chunk_size,
+            cached_evaluator=cached_evaluator,
         )
 
         loss = float(
@@ -854,11 +998,17 @@ def fit_vqc(
 
     if config.tolerance <= 0:
         raise ValueError("tolerance must be positive.")
+    if config.evaluation_backend != vqc.evaluation_backend:
+        raise ValueError(
+            "VQC model and configuration evaluation backends do not match."
+        )
+    if config.evaluation_backend not in ("estimator", "cached_state"):
+        raise ValueError("Unknown evaluation backend.")
 
     # --------------------------------------------------
     # 2. Initialize estimator and weights
     # --------------------------------------------------
-    if estimator is None:
+    if estimator is None and config.evaluation_backend == "estimator":
         estimator = StatevectorEstimator()
 
     if initial_weights is None:
@@ -889,6 +1039,11 @@ def fit_vqc(
     # 3. Build objective and loss tracker
     # --------------------------------------------------
     tracker = VQCLossTracker()
+    cached_evaluator = (
+        prepare_cached_state_evaluator(X_train, vqc)
+        if config.evaluation_backend == "cached_state"
+        else None
+    )
 
     objective = make_vqc_objective(
         X_train=X_train,
@@ -898,12 +1053,14 @@ def fit_vqc(
         tracker=tracker,
         chunk_size=chunk_size,
         verbose=config.verbose,
+        cached_evaluator=cached_evaluator,
     )
 
     _vprint(
         config.verbose,
         "\n--- VQC OPTIMIZATION ---",
     )
+    _vprint(config.verbose, f"Backend:            {config.evaluation_backend}")
     _vprint(config.verbose, f"Optimizer:          {config.optimizer}")
     _vprint(config.verbose, f"Maximum iterations: {config.maxiter}")
     _vprint(config.verbose, f"Training samples:   {len(X_train)}")
@@ -1050,7 +1207,7 @@ def evaluate_vqc(
     if not np.all(np.isin(y, [0, 1])):
         raise ValueError("Labels must be binary.")
 
-    if estimator is None:
+    if estimator is None and vqc.evaluation_backend == "estimator":
         estimator = StatevectorEstimator()
 
     # 1. Evaluate probabilities
