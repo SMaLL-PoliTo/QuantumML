@@ -79,9 +79,12 @@ class ClassicalResult:
     test_pr_auc: float
 
     # Additional classification metrics
-    precision: float
-    recall: float
-    f1: float
+    val_precision: float
+    val_recall: float
+    val_f1: float
+    test_precision: float
+    test_recall: float
+    test_f1: float
     classification_report_text: str
 
     # Cross-validation
@@ -266,15 +269,19 @@ def fit_classical_baseline(
     val_roc_auc = roc_auc_score(y_val, y_val_score)
     val_pr_auc = average_precision_score(y_val, y_val_score)
 
+    val_precision = precision_score(y_val, y_val_pred)
+    val_recall = recall_score(y_val, y_val_pred)
+    val_f1 = f1_score(y_val, y_val_pred)
+
     # Test metrics
     test_accuracy = accuracy_score(y_test, y_test_pred)
     test_bce = log_loss(y_test, y_test_score)
     test_roc_auc = roc_auc_score(y_test, y_test_score)
     test_pr_auc = average_precision_score(y_test, y_test_score)
 
-    precision = precision_score(y_test, y_test_pred)
-    recall = recall_score(y_test, y_test_pred)
-    f1 = f1_score(y_test, y_test_pred)
+    test_precision = precision_score(y_test, y_test_pred)
+    test_recall = recall_score(y_test, y_test_pred)
+    test_f1 = f1_score(y_test, y_test_pred)
 
     report_text = classification_report(
         y_test,
@@ -320,7 +327,8 @@ def fit_classical_baseline(
         "\n--- CLASSICAL CLASSIFIER RESULTS ---",
     )
     _vprint(verbose, f"Model:             {config.model}")
-    _vprint(verbose, f"Scaler:            {config.scaler}")
+    if config.model == "logistic_regression":
+        _vprint(verbose, f"Scaler:            {config.scaler}")
     _vprint(verbose, f"Training accuracy: {train_accuracy:.4f}")
     _vprint(verbose, f"Training BCE:      {train_bce:.4f}")
     _vprint(verbose, f"Training ROC-AUC:  {train_roc_auc:.4f}")
@@ -358,13 +366,16 @@ def fit_classical_baseline(
         val_bce=val_bce,
         val_roc_auc=val_roc_auc,
         val_pr_auc=val_pr_auc,
+        val_precision=val_precision,
+        val_recall=val_recall,
+        val_f1=val_f1,
         test_accuracy=test_accuracy,
         test_bce=test_bce,
         test_roc_auc=test_roc_auc,
         test_pr_auc=test_pr_auc,
-        precision=precision,
-        recall=recall,
-        f1=f1,
+        test_precision=test_precision,
+        test_recall=test_recall,
+        test_f1=test_f1,
         classification_report_text=report_text,
         cv_auc=cv_auc,
         cv_auc_mean=float(cv_auc.mean()),
