@@ -82,6 +82,10 @@ class VQCConfig:
     optimizer: OptimizerType = "cobyla"
     maxiter: int = 500
     tolerance: float = 1e-6
+    early_stopping: bool = False
+    early_stopping_threshold: float = 1e-5
+    early_stopping_interval: int = 10
+    early_stopping_patience: int = 3
     random_state: int = 42
     verbose: bool = False
 
@@ -135,22 +139,70 @@ class VQCCircuit:
 
 @dataclass
 class VQCLossTracker:
-    """Record losses from objective evaluations."""
+    """Record losses and optionally stop after a rounded-loss plateau."""
 
     losses: list[float] = field(default_factory=list)
     evaluation_count: int = 0
+    early_stopping: bool = False
+    threshold: float = 1e-5
+    patience: int = 3
+    check_interval: int = 10
+    unchanged_count: int = 0
+    previous_checkpoint_loss: float | None = None
+    stopped_early: bool = False
+    stopping_message: str | None = None
+    best_loss: float = np.inf
+    best_weights: np.ndarray | None = None
 
     def record(
         self,
         loss: float,
+        weights: np.ndarray,
         *,
         verbose: bool = False,
     ) -> None:
-        self.evaluation_count += 1
-        self.losses.append(float(loss))
+        loss = float(loss)
+        weights = np.asarray(weights, dtype=float).reshape(-1)
 
-        if verbose and (self.evaluation_count == 1 or self.evaluation_count % 10 == 0):
+        self.evaluation_count += 1
+
+        if loss < self.best_loss:
+            self.best_loss = loss
+            self.best_weights = weights.copy()
+
+        self.losses.append(loss)
+
+        is_checkpoint = self.evaluation_count % self.check_interval == 0
+
+        if verbose and (self.evaluation_count == 1 or is_checkpoint):
             print(f"Evaluation {self.evaluation_count:4d} | " f"BCE loss = {loss:.6f}")
+
+        if not (self.early_stopping and is_checkpoint):
+            return
+
+        threshold = self.threshold
+        if self.previous_checkpoint_loss is not None:
+            change = abs(loss - self.previous_checkpoint_loss)
+            if change < threshold:
+                self.unchanged_count += 1
+            else:
+                self.unchanged_count = 0
+        self.previous_checkpoint_loss = loss
+
+        if self.unchanged_count >= self.patience:
+            self.stopped_early = True
+            self.stopping_message = (
+                f"Early stopping: checkpoint-to-checkpoint BCE change < {threshold:.1e} "
+                f"for {self.patience} consecutive comparison(s) "
+                f"(checked every {self.check_interval} evaluations)."
+            )
+            if verbose:
+                print(self.stopping_message)
+            raise VQCEarlyStopping(self.stopping_message)
+
+
+class VQCEarlyStopping(RuntimeError):
+    """Internal signal used to terminate an optimizer cleanly."""
 
 
 @dataclass(frozen=True)
@@ -168,6 +220,7 @@ class VQCTrainingResult:
     n_iterations: int | None
 
     optimization_message: str | None
+    stopped_early: bool = False
 
 
 @dataclass(frozen=True)
@@ -694,7 +747,7 @@ def prepare_cached_state_evaluator(
     X: np.ndarray,
     vqc: VQCCircuit,
     *,
-    max_unitary_qubits: int = 8,
+    max_unitary_qubits: int = 10,
 ) -> CachedStateEvaluator:
     """Cache the encoded states. Call once before optimization.
 
@@ -942,7 +995,7 @@ def make_vqc_objective(
             )
         )
 
-        tracker.record(loss, verbose=verbose)
+        tracker.record(loss, weights, verbose=verbose)
 
         return loss
 
@@ -998,6 +1051,12 @@ def fit_vqc(
 
     if config.tolerance <= 0:
         raise ValueError("tolerance must be positive.")
+    if config.early_stopping_threshold < 0:
+        raise ValueError("early_stopping_threshold must be non-negative.")
+    if config.early_stopping_patience < 1:
+        raise ValueError("early_stopping_patience must be positive.")
+    if config.early_stopping_interval < 1:
+        raise ValueError("early_stopping_interval must be positive.")
     if config.evaluation_backend != vqc.evaluation_backend:
         raise ValueError(
             "VQC model and configuration evaluation backends do not match."
@@ -1038,7 +1097,12 @@ def fit_vqc(
     # --------------------------------------------------
     # 3. Build objective and loss tracker
     # --------------------------------------------------
-    tracker = VQCLossTracker()
+    tracker = VQCLossTracker(
+        early_stopping=config.early_stopping,
+        threshold=config.early_stopping_threshold,
+        patience=config.early_stopping_patience,
+        check_interval=config.early_stopping_interval,
+    )
     cached_evaluator = (
         prepare_cached_state_evaluator(X_train, vqc)
         if config.evaluation_backend == "cached_state"
@@ -1063,71 +1127,82 @@ def fit_vqc(
     _vprint(config.verbose, f"Backend:            {config.evaluation_backend}")
     _vprint(config.verbose, f"Optimizer:          {config.optimizer}")
     _vprint(config.verbose, f"Maximum iterations: {config.maxiter}")
+    _vprint(config.verbose, f"Early stopping:     {config.early_stopping}")
+    if config.early_stopping:
+        _vprint(
+            config.verbose,
+            "Plateau criterion:  "
+            f"|delta BCE| < {config.early_stopping_threshold}, "
+            f"patience {config.early_stopping_patience}, "
+            f"check every {config.early_stopping_interval} evaluations",
+        )
     _vprint(config.verbose, f"Training samples:   {len(X_train)}")
     _vprint(config.verbose, f"Trainable weights:  {vqc.num_weights}")
 
     # --------------------------------------------------
     # 4. COBYLA
     # --------------------------------------------------
-    if config.optimizer == "cobyla":
+    optimization_result = None
+    try:
+        if config.optimizer == "cobyla":
 
-        optimization_result = minimize(
-            fun=objective,
-            x0=initial_weights,
-            method="COBYLA",
-            tol=config.tolerance,
-            options={
-                "maxiter": config.maxiter,
-            },
-        )
+            optimization_result = minimize(
+                fun=objective,
+                x0=initial_weights,
+                method="COBYLA",
+                tol=config.tolerance,
+                options={
+                    "maxiter": config.maxiter,
+                },
+            )
 
-    # --------------------------------------------------
-    # 5. SPSA
-    # --------------------------------------------------
-    else:
-        # Reproduce random perturbations for the same seed.
-        algorithm_globals.random_seed = config.random_state
+        # --------------------------------------------------
+        # 5. SPSA
+        # --------------------------------------------------
+        else:
+            # Reproduce random perturbations for the same seed.
+            algorithm_globals.random_seed = config.random_state
 
-        optimizer = SPSA(
-            maxiter=config.maxiter,
-            blocking=True,
-            trust_region=True,
-            resamplings=2,
-            last_avg=10,
-        )
+            optimizer = SPSA(
+                maxiter=config.maxiter,
+                blocking=True,
+                trust_region=True,
+                resamplings=2,
+                last_avg=10,
+            )
 
-        optimization_result = optimizer.minimize(
-            fun=objective,
-            x0=initial_weights,
-        )
+            optimization_result = optimizer.minimize(
+                fun=objective,
+                x0=initial_weights,
+            )
+    except VQCEarlyStopping:
+        # The tracker already contains the triggering loss and the best point.
+        pass
 
     # --------------------------------------------------
     # 6. Extract optimization results
     # --------------------------------------------------
-    optimal_weights = np.asarray(
-        optimization_result.x,
-        dtype=float,
-    ).copy()
-
-    final_loss = float(optimization_result.fun)
-
-    success = getattr(
-        optimization_result,
-        "success",
-        None,
-    )
-
-    n_iterations = getattr(
-        optimization_result,
-        "nit",
-        None,
-    )
-
-    message = getattr(
-        optimization_result,
-        "message",
-        None,
-    )
+    if tracker.stopped_early:
+        if tracker.best_weights is None or not np.isfinite(tracker.best_loss):
+            raise RuntimeError(
+                "Early stopping occurred before a valid loss was recorded."
+            )
+        optimal_weights = tracker.best_weights.copy()
+        final_loss = float(tracker.best_loss)
+        success = True
+        n_iterations = None
+        message = tracker.stopping_message
+    else:
+        if optimization_result is None:
+            raise RuntimeError("The optimizer returned no result.")
+        optimal_weights = np.asarray(
+            optimization_result.x,
+            dtype=float,
+        ).copy()
+        final_loss = float(optimization_result.fun)
+        success = getattr(optimization_result, "success", None)
+        n_iterations = getattr(optimization_result, "nit", None)
+        message = getattr(optimization_result, "message", None)
 
     result = VQCTrainingResult(
         optimal_weights=optimal_weights,
@@ -1142,6 +1217,7 @@ def fit_vqc(
         n_function_evaluations=tracker.evaluation_count,
         n_iterations=(int(n_iterations) if n_iterations is not None else None),
         optimization_message=(str(message) if message is not None else None),
+        stopped_early=tracker.stopped_early,
     )
 
     # --------------------------------------------------
@@ -1165,6 +1241,9 @@ def fit_vqc(
         config.verbose,
         f"Optimization success: {result.optimization_success}",
     )
+    _vprint(config.verbose, f"Stopped early:        {result.stopped_early}")
+    if result.optimization_message:
+        _vprint(config.verbose, f"Message:              {result.optimization_message}")
 
     return result
 

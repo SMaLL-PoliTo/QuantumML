@@ -23,24 +23,28 @@ split:
   verbose: true
 
 vqc:
-  encoding: angle
+  encoding: amplitude
   uniform_superposition: false
 
   normalization_margin: 0.10
   clip_normalized: true
 
-  ansatz: ry               # ry | rx_ry | ry_rx | rz_ry_rx | efficient_su2_rx_ry | efficient_su2_rz_ry_rx
+  ansatz: ry          # ry | rx_ry | ry_rx | rz_ry_rx | efficient_su2_rx_ry | efficient_su2_rz_ry_rx
   num_ansatz_layers: 3
   ansatz_entanglement: true
-  ansatz_entanglement_topology: star   # ring | star
+  ansatz_entanglement_topology: ring   # ring | star
   ansatz_entanglement_gate: cx         # cx | cz | cry
   evaluation_backend: cached_state    # estimator | cached_state
 
   observable: all_z
 
   optimizer: cobyla
-  maxiter: 500
+  maxiter: 50000
   tolerance: 1.0e-6
+  early_stopping: true
+  early_stopping_threshold: 1.0e-5
+  early_stopping_interval: 10
+  early_stopping_patience: 3
 
   random_state: 42
   verbose: true
