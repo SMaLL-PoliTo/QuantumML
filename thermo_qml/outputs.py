@@ -279,3 +279,123 @@ def save_vqc_training(
             ),
             run_dir / "vqc_weights.csv",
         )
+
+
+def save_lra_vqc_training(
+    config: OutputConfig,
+    training,
+    lra,
+    *,
+    run_dir: Path,
+    config_path: Path,
+) -> None:
+    """Persist LRA optimizer history and embedded LR coefficients/scaler."""
+    import numpy as np
+
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_config_copy(config_path, run_dir, enabled=config.save_config)
+    metadata = {
+        "encoding": lra.encoding.encoding,
+        "num_features": lra.num_features,
+        "num_qubits": lra.num_qubits,
+        "ansatz": lra.ansatz.ansatz,
+        "ansatz_layers": lra.ansatz.num_layers,
+        "ansatz_entanglement": lra.ansatz.entanglement,
+        "ansatz_entanglement_topology": lra.ansatz.entanglement_topology,
+        "ansatz_entanglement_gate": lra.ansatz.entanglement_gate,
+        "n_weights": lra.num_weights,
+        "evaluation_backend": lra.evaluation_backend,
+        "optimizer": training.optimizer,
+        "baseline_bce": float(training.baseline_bce),
+        "final_loss": float(training.final_loss),
+        "best_objective": float(training.best_objective),
+        "optimization_success": training.optimization_success,
+        "stopping_reason": training.stopping_reason,
+        "n_function_evaluations": training.n_function_evaluations,
+        "n_iterations": training.n_iterations,
+        "optimization_message": training.optimization_message,
+    }
+    save_json(metadata, run_dir / "lra_vqc_training.json")
+    if not config.save_tables:
+        return
+    save_dataframe(
+        pd.DataFrame(
+            {
+                "evaluation": range(1, len(training.loss_history) + 1),
+                "bce": training.loss_history,
+                "regularized_objective": training.objective_history,
+            }
+        ),
+        run_dir / "lra_vqc_loss_history.csv",
+    )
+    save_dataframe(
+        pd.DataFrame(
+            {
+                "evaluation": training.checkpoint_evaluations,
+                "bce": training.checkpoint_losses,
+            }
+        ),
+        run_dir / "lra_vqc_early_stopping_checks.csv",
+    )
+    save_dataframe(
+        pd.DataFrame(
+            {
+                "weight_index": range(lra.num_weights),
+                "initial_weight": training.initial_weights,
+                "optimal_weight": training.optimal_weights,
+            }
+        ),
+        run_dir / "lra_vqc_weights.csv",
+    )
+    scaler = lra.anchor.named_steps["scaler"]
+    classifier = lra.anchor.named_steps["classifier"]
+    save_dataframe(
+        pd.DataFrame(
+            {
+                "feature_index": range(lra.num_features),
+                "coefficient": classifier.coef_[0],
+                "training_min": scaler.data_min_,
+                "training_max": scaler.data_max_,
+                "scaler_scale": scaler.scale_,
+                "scaler_offset": scaler.min_,
+            }
+        ),
+        run_dir / "lra_vqc_anchor.csv",
+    )
+    save_json(
+        {
+            "intercept": float(classifier.intercept_[0]),
+            "class_order": [int(x) for x in classifier.classes_],
+            "scaler_feature_range": list(scaler.feature_range),
+            "clip": bool(scaler.clip),
+            "s_max": (
+                float(lra.encoding.s_max) if lra.encoding.s_max is not None else None
+            ),
+        },
+        run_dir / "lra_vqc_anchor_metadata.json",
+    )
+
+
+def save_lra_vqc_evaluation(
+    config: OutputConfig,
+    evaluation,
+    *,
+    run_dir: Path,
+    config_path: Path,
+) -> None:
+    """Save predictions and metrics for exactly one LRA data subset."""
+    subset = evaluation.subset
+    if subset not in ("train", "val", "test"):
+        raise ValueError("Invalid LRA evaluation subset.")
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_config_copy(config_path, run_dir, enabled=config.save_config)
+    metrics = {
+        k: (float(v) if pd.notna(v) else None) for k, v in evaluation.metrics.items()
+    }
+    save_json(metrics, run_dir / f"lra_vqc_metrics_{subset}.json")
+    if config.save_tables:
+        save_dataframe(
+            evaluation.predictions, run_dir / f"lra_vqc_predictions_{subset}.csv"
+        )

@@ -8,6 +8,7 @@ from thermo_qml.classical import ClassicalConfig
 from thermo_qml.data import DataConfig
 from thermo_qml.feature_selection import FeatureSelectionConfig
 from thermo_qml.outputs import OutputConfig
+from thermo_qml.quantum.lra_vqc import LRAVQCConfig
 from thermo_qml.quantum.pqf import PQFConfig
 from thermo_qml.quantum.vqc import VQCConfig
 from thermo_qml.splits import SplitConfig
@@ -22,6 +23,7 @@ class ExperimentConfig:
     classical: ClassicalConfig | None = None
     pqf: PQFConfig | None = None
     vqc: VQCConfig | None = None
+    lra_vqc: LRAVQCConfig | None = None
 
 
 def _resolve_path(path_value: str | Path, config_path: Path) -> Path:
@@ -232,8 +234,45 @@ def parse_vqc_config(raw: dict) -> VQCConfig:
         optimizer=vqc.get("optimizer", "cobyla"),
         maxiter=int(vqc.get("maxiter", 500)),
         tolerance=float(vqc.get("tolerance", 1e-6)),
+        early_stopping=bool(vqc.get("early_stopping", True)),
+        early_stopping_threshold=float(vqc.get("early_stopping_threshold", 1e-5)),
+        early_stopping_interval=int(vqc.get("early_stopping_interval", 10)),
+        early_stopping_patience=int(vqc.get("early_stopping_patience", 3)),
         random_state=int(vqc.get("random_state", 42)),
         verbose=bool(vqc.get("verbose", False)),
+    )
+
+
+def parse_lra_vqc_config(raw: dict) -> LRAVQCConfig:
+    """Parse manuscript-aligned anchored-classifier settings."""
+    if "lra_vqc" not in raw:
+        raise KeyError("LRA-VQC requires top-level 'lra_vqc' settings.")
+    lra = raw["lra_vqc"]
+    return LRAVQCConfig(
+        encoding=lra.get("encoding", "probability_with_size"),
+        ansatz=lra.get("ansatz", "ry"),
+        num_ansatz_layers=int(lra.get("num_ansatz_layers", 1)),
+        ansatz_entanglement=bool(lra.get("ansatz_entanglement", True)),
+        ansatz_entanglement_topology=lra.get("ansatz_entanglement_topology", "ring"),
+        ansatz_entanglement_gate=lra.get("ansatz_entanglement_gate", "cry"),
+        evaluation_backend=lra.get("evaluation_backend", "cached_state"),
+        logistic_max_iter=int(lra.get("logistic_max_iter", 1000)),
+        logistic_C=float(lra.get("logistic_C", 1.0)),
+        optimizer=lra.get("optimizer", "cobyla"),
+        maxiter=int(lra.get("maxiter", 500)),
+        tolerance=float(lra.get("tolerance", 1e-6)),
+        maximum_correction=(
+            None
+            if lra.get("maximum_correction", 0.35) is None
+            else float(lra.get("maximum_correction", 0.35))
+        ),
+        regularization_strength=float(lra.get("regularization_strength", 0.0)),
+        early_stopping=bool(lra.get("early_stopping", True)),
+        early_stopping_threshold=float(lra.get("early_stopping_threshold", 1e-5)),
+        early_stopping_interval=int(lra.get("early_stopping_interval", 10)),
+        early_stopping_patience=int(lra.get("early_stopping_patience", 3)),
+        random_state=int(lra.get("random_state", 42)),
+        verbose=bool(lra.get("verbose", False)),
     )
 
 
@@ -269,6 +308,7 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
     classical_config = None
     pqf_config = None
     vqc_config = None
+    lra_vqc_config = None
 
     if method == "classical":
         classical_config = parse_classical_config(raw)
@@ -279,6 +319,9 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
     if method == "vqc":
         vqc_config = parse_vqc_config(raw)
 
+    if method == "lra_vqc":
+        lra_vqc_config = parse_lra_vqc_config(raw)
+
     return ExperimentConfig(
         method=method,
         data=parse_data_config(raw, config_path),
@@ -287,4 +330,5 @@ def load_experiment_config(config_path: str | Path) -> ExperimentConfig:
         classical=classical_config,
         pqf=pqf_config,
         vqc=vqc_config,
+        lra_vqc=lra_vqc_config,
     )

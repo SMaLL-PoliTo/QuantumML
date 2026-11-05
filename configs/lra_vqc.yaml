@@ -1,30 +1,52 @@
-data:
-  data_file: ../data/raw/thermo_big_qml.xlsx
+method: lra_vqc
 
+data:
+  data_file: ../data/raw/full_dataset.xlsx
   label_col: label
   formula_col: formula
   temperature_col: temperature(K)
-
   resolve_label_conflicts: keep_positive
-
-  sampling_mode: row
   n_samples: 1000
+  feature_selection:
+    mode: shap                  # all | shap
+    n_features: 10
+    ranking_file: ../data/processed/shap_ranking.json
   random_state: 42
-
   verbose: true
 
 split:
   method: material
-  test_size: 0.30
+  mode: load                   # use canonical persisted material-wise split
+  processed_dir: ../data/processed
+  val_size: 0.30
   random_state: 42
-  run_row_split_diagnostic: true
   verbose: true
 
-classical:
-  model: logistic_regression
-  max_iter: 1000
+lra_vqc:
+  encoding: probability_with_size  # probability_with_size | cos_angle
+  ansatz: ry                     # ry | rx_ry
+  num_ansatz_layers: 1           # manuscript: 1 or 2
+  ansatz_entanglement: true
+  ansatz_entanglement_topology: ring  # ring | star
+  ansatz_entanglement_gate: cry       # cry (manuscript) | cx | cz (anchored extensions)
+  evaluation_backend: cached_state    # cached_state (exact NumPy) | estimator
+
+  logistic_max_iter: 1000
+  logistic_C: 1.0
+  optimizer: cobyla
+  maxiter: 50000                    # maximum evaluations, not the convergence rule
+  tolerance: 1.0e-6                 # COBYLA internal tolerance
+  maximum_correction: 0.35          # notebook-derived bounds (radians); null = unbounded
+  regularization_strength: 0.0      # nonnegative anchoring penalty
+
+  # Manuscript Section VIII-A: |ΔBCE| < 1e-5 for 3 consecutive
+  # comparisons made every 10 objective-function evaluations.
+  early_stopping: true
+  early_stopping_threshold: 1.0e-5
+  early_stopping_interval: 10
+  early_stopping_patience: 3
+
   random_state: 42
-  cv_folds: 5
   verbose: true
 
 outputs:

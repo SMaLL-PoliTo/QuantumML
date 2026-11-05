@@ -134,17 +134,25 @@ def entanglement_edges(
     topology: Literal["ring", "star"] = "ring",
     *,
     center: int | None = None,
+    bidirectional_two_qubit_ring: bool = False,
 ) -> list[tuple[int, int]]:
-    """Directed entanglement edges; star leaves control the middle qubit."""
+    """Directed entanglement edges; star leaves control the middle qubit.
+
+    By default a two-qubit ring has one edge, preserving the VQC convention.
+    Set ``bidirectional_two_qubit_ring=True`` for the LRA manuscript's
+    directed q -> (q+1) mod n cycle, which has both edges when n == 2.
+    """
     if num_qubits < 1:
         raise ValueError("num_qubits must be positive.")
     if topology not in ("ring", "star"):
         raise ValueError(f"Unknown entanglement topology: {topology!r}")
+    if bidirectional_two_qubit_ring and topology != "ring":
+        raise ValueError("Bidirectional two-qubit ring only applies to ring topology.")
     if topology == "ring":
         if num_qubits == 1:
             return []
         if num_qubits == 2:
-            return [(0, 1)]
+            return [(0, 1), (1, 0)] if bidirectional_two_qubit_ring else [(0, 1)]
         return [(q, (q + 1) % num_qubits) for q in range(num_qubits)]
     if center is None:
         center = num_qubits // 2
@@ -165,11 +173,17 @@ def add_entanglement(
     gate: Literal["cx", "cz", "cry"] = "cx",
     angles=None,
     center: int | None = None,
+    bidirectional_two_qubit_ring: bool = False,
 ) -> None:
     """Apply literal CX/CZ or trainable CRy along directed edges."""
     if gate not in ("cx", "cz", "cry"):
         raise ValueError(f"Unsupported entanglement gate: {gate!r}")
-    edges = entanglement_edges(circuit.num_qubits, topology, center=center)
+    edges = entanglement_edges(
+        circuit.num_qubits,
+        topology,
+        center=center,
+        bidirectional_two_qubit_ring=bidirectional_two_qubit_ring,
+    )
     if gate == "cry":
         if angles is None or len(angles) != len(edges):
             raise ValueError(f"CRy requires exactly {len(edges)} angles.")
