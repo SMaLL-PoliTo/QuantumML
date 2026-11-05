@@ -244,6 +244,10 @@ def fit_classical_baseline(
     if verbose is None:
         verbose = config.verbose
 
+    sample_ids_train = X_train.index.to_numpy(copy=True)
+    sample_ids_val = X_val.index.to_numpy(copy=True)
+    sample_ids_test = X_test.index.to_numpy(copy=True)
+
     model = make_classical_model(config)
     model.fit(X_train, y_train)
 
@@ -311,15 +315,15 @@ def fit_classical_baseline(
     )
 
     predictions_train = _make_predictions_table(
-        formulas_train, y_train, y_train_pred, y_train_score
+        sample_ids_train, formulas_train, y_train, y_train_pred, y_train_score
     )
 
     predictions_val = _make_predictions_table(
-        formulas_val, y_val, y_val_pred, y_val_score
+        sample_ids_val, formulas_val, y_val, y_val_pred, y_val_score
     )
 
     predictions_test = _make_predictions_table(
-        formulas_test, y_test, y_test_pred, y_test_score
+        sample_ids_test, formulas_test, y_test, y_test_pred, y_test_score
     )
 
     _vprint(
@@ -388,9 +392,10 @@ def fit_classical_baseline(
     )
 
 
-def _make_predictions_table(formulas, y_true, y_pred, y_score):
+def _make_predictions_table(sample_ids, formulas, y_true, y_pred, y_score):
     predictions = pd.DataFrame(
         {
+            "sample_id": np.asarray(sample_ids),
             "formula": np.asarray(formulas),
             "true_label": np.asarray(y_true),
             "pred_label": np.asarray(y_pred),

@@ -26,10 +26,10 @@ pqf:
   encoding: amplitude       # angle | dense angle | amplitude | zz | dense_zz
 
   normalization_margin: 0.10
-  clip_normalized: false
+  clip_normalized: true
 
   observable: pauli_expansion       # last_z | all_z | pauli_expansion
-  max_pauli_weight: 2       # 1 | 2 | 3
+  max_pauli_weight: 1       # 1 | 2 | 3
 
   projection_n_jobs: 1       # -1 uses all available CPU cores
   projection_chunk_size: 128

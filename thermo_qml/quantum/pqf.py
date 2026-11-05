@@ -27,6 +27,7 @@ from sklearn.metrics import (
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from tqdm import tqdm
 from xgboost import XGBClassifier
 
 from thermo_qml.quantum.common import (
@@ -577,7 +578,7 @@ def _project_statevector_chunk(
     amplitude = encoding == "amplitude"
     dimension = 1 << circuit.num_qubits
 
-    for i, x in enumerate(X_chunk):
+    for i, x in tqdm(enumerate(X_chunk)):
         if amplitude:
             # raw_feature_vector encodes normalized real inputs, zero-padded
             # to 2**num_qubits; no circuit simulation is necessary.
@@ -729,7 +730,18 @@ def make_projected_classifier(
     raise ValueError(f"Unknown projected classical model: {config.classical_model!r}")
 
 
-def _evaluate(model, X, y, formulas):
+def _evaluate(model, X, y, formulas, *, sample_ids):
+
+    sample_ids = np.asarray(sample_ids)
+
+    if (
+        sample_ids.ndim != 1
+        or len(sample_ids) != len(y)
+        or pd.isna(sample_ids).any()
+        or not pd.Index(sample_ids).is_unique
+    ):
+        raise ValueError("Invalid sample_ids for PQF evaluation.")
+
     scores = model.predict_proba(X)[:, 1]
     predictions = (scores >= 0.5).astype(int)
 
@@ -742,6 +754,7 @@ def _evaluate(model, X, y, formulas):
 
     predictions_df = pd.DataFrame(
         {
+            "sample_id": sample_ids,
             "formula": np.asarray(formulas),
             "true_label": y,
             "pred_label": predictions,
@@ -785,6 +798,7 @@ def evaluate_projected_classifier(
     formulas,
     *,
     subset: str,
+    sample_ids,
     verbose: bool = False,
 ) -> PQFEvaluation:
     """Evaluate an already-fitted model on only the requested subset.
@@ -799,7 +813,13 @@ def evaluate_projected_classifier(
     formulas = np.asarray(formulas)
     if X.ndim != 2 or len(X) != len(y) or len(y) != len(formulas):
         raise ValueError("X_projected, y and formulas must have matching rows.")
-    y_pred, y_score, metrics, predictions = _evaluate(model, X, y, formulas)
+    y_pred, y_score, metrics, predictions = _evaluate(
+        model,
+        X,
+        y,
+        formulas,
+        sample_ids=sample_ids,
+    )
     metrics.update(
         precision=float(precision_score(y, y_pred, zero_division=0)),
         recall=float(recall_score(y, y_pred, zero_division=0)),
