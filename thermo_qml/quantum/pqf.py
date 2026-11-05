@@ -27,7 +27,7 @@ from sklearn.metrics import (
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from tqdm import tqdm
+from tqdm.autonotebook import tqdm
 from xgboost import XGBClassifier
 
 from thermo_qml.quantum.common import (
@@ -578,7 +578,7 @@ def _project_statevector_chunk(
     amplitude = encoding == "amplitude"
     dimension = 1 << circuit.num_qubits
 
-    for i, x in tqdm(enumerate(X_chunk)):
+    for i, x in enumerate(X_chunk):
         if amplitude:
             # raw_feature_vector encodes normalized real inputs, zero-padded
             # to 2**num_qubits; no circuit simulation is necessary.
@@ -662,12 +662,12 @@ def project_quantum_features(
     if n_jobs == 1:
         results = [
             _project_statevector_chunk(chunk, circuit, observables, encoding)
-            for chunk in chunks
+            for chunk in tqdm(chunks, desc="Processing chunks", unit="chunk")
         ]
     else:
         results = Parallel(n_jobs=n_jobs, backend="loky")(
             delayed(_project_statevector_chunk)(chunk, circuit, observables, encoding)
-            for chunk in chunks
+            for chunk in tqdm(chunks, desc="Processing chunks", unit="chunk")
         )
 
     projected = np.concatenate(results, axis=0)

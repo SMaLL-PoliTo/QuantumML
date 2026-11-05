@@ -26,8 +26,13 @@ from scipy.optimize import Bounds, minimize
 from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
-    accuracy_score, average_precision_score, f1_score, log_loss,
-    precision_score, recall_score, roc_auc_score,
+    accuracy_score,
+    average_precision_score,
+    f1_score,
+    log_loss,
+    precision_score,
+    recall_score,
+    roc_auc_score,
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import MinMaxScaler
@@ -178,14 +183,21 @@ def _validate_config(config: LRAVQCConfig) -> None:
     if config.logistic_C <= 0 or not np.isfinite(config.logistic_C):
         raise ValueError("logistic_C must be positive and finite.")
     if config.optimizer != "cobyla" or config.maxiter < 1 or config.tolerance <= 0:
-        raise ValueError("Only COBYLA is supported; maxiter and tolerance must be positive.")
+        raise ValueError(
+            "Only COBYLA is supported; maxiter and tolerance must be positive."
+        )
     if config.maximum_correction is not None and (
         not np.isfinite(config.maximum_correction) or config.maximum_correction <= 0
     ):
         raise ValueError("maximum_correction must be positive or null.")
-    if not np.isfinite(config.regularization_strength) or config.regularization_strength < 0:
+    if (
+        not np.isfinite(config.regularization_strength)
+        or config.regularization_strength < 0
+    ):
         raise ValueError("regularization_strength must be nonnegative and finite.")
-    if config.early_stopping_threshold <= 0 or not np.isfinite(config.early_stopping_threshold):
+    if config.early_stopping_threshold <= 0 or not np.isfinite(
+        config.early_stopping_threshold
+    ):
         raise ValueError("early_stopping_threshold must be positive and finite.")
     if config.early_stopping_interval < 1 or config.early_stopping_patience < 1:
         raise ValueError("Early-stopping interval and patience must be positive.")
@@ -203,14 +215,19 @@ def fit_lra_anchor(X_train, y_train, config: LRAVQCConfig) -> Pipeline:
     if set(np.unique(y)) != {0, 1}:
         raise ValueError("Training labels must contain both classes 0 and 1.")
     scale_range = (-1.0, 1.0) if config.encoding == "cos_angle" else (0.0, 1.0)
-    anchor = Pipeline([
-        ("scaler", MinMaxScaler(feature_range=scale_range, clip=True)),
-        ("classifier", LogisticRegression(
-            C=config.logistic_C,
-            max_iter=config.logistic_max_iter,
-            random_state=config.random_state,
-        )),
-    ])
+    anchor = Pipeline(
+        [
+            ("scaler", MinMaxScaler(feature_range=scale_range, clip=True)),
+            (
+                "classifier",
+                LogisticRegression(
+                    C=config.logistic_C,
+                    max_iter=config.logistic_max_iter,
+                    random_state=config.random_state,
+                ),
+            ),
+        ]
+    )
     anchor.fit(X_train, y.astype(int))
     return anchor
 
@@ -218,12 +235,17 @@ def fit_lra_anchor(X_train, y_train, config: LRAVQCConfig) -> Pipeline:
 def build_lra_encoder(num_features: int, config: LRAVQCConfig) -> LRAEncoding:
     """Build the circuit encoding corresponding to Section VII-A or VII-B."""
     _validate_config(config)
-    if QuantumCircuit is None or (config.encoding == "probability_with_size" and raw_feature_vector is None):
-        raise ImportError("Install qiskit and qiskit-machine-learning to build LRA circuits.")
+    if QuantumCircuit is None or (
+        config.encoding == "probability_with_size" and raw_feature_vector is None
+    ):
+        raise ImportError(
+            "Install qiskit and qiskit-machine-learning to build LRA circuits."
+        )
     if num_features < 2:
         raise ValueError("LRA requires at least two input features.")
-    num_qubits = (num_features if config.encoding == "cos_angle"
-                  else ceil(log2(num_features + 1)))
+    num_qubits = (
+        num_features if config.encoding == "cos_angle" else ceil(log2(num_features + 1))
+    )
     # Cos-angle of 145 features requires 145 qubits. Do not silently allocate
     # an exponentially large exact-state simulation.
     if num_qubits > 12:
@@ -233,8 +255,9 @@ def build_lra_encoder(num_features: int, config: LRAVQCConfig) -> LRAEncoding:
             "are exact statevector simulations, not large-register hardware runs."
         )
     circuit = QuantumCircuit(num_qubits)
-    num_parameters = (num_features if config.encoding == "cos_angle"
-                      else num_features + 1)
+    num_parameters = (
+        num_features if config.encoding == "cos_angle" else num_features + 1
+    )
     features = ParameterVector("Data", num_parameters)
     s_max = None
     if config.encoding == "cos_angle":
@@ -242,16 +265,20 @@ def build_lra_encoder(num_features: int, config: LRAVQCConfig) -> LRAEncoding:
             circuit.ry(features[q], q)
     else:
         s_max = float(num_features)
-        block = raw_feature_vector(2 ** num_qubits)
+        block = raw_feature_vector(2**num_qubits)
         mapping = {
             p: (features[i] if i < num_parameters else 0.0)
             for i, p in enumerate(block.parameters)
         }
         circuit.compose(block.assign_parameters(mapping), inplace=True)
     return LRAEncoding(
-        circuit=circuit, feature_parameters=features,
-        num_features=num_features, num_qubits=num_qubits,
-        encoding=config.encoding, num_encoded_parameters=num_parameters, s_max=s_max,
+        circuit=circuit,
+        feature_parameters=features,
+        num_features=num_features,
+        num_qubits=num_qubits,
+        encoding=config.encoding,
+        num_encoded_parameters=num_parameters,
+        s_max=s_max,
     )
 
 
@@ -286,10 +313,12 @@ def build_lra_ansatz(num_qubits: int, config: LRAVQCConfig) -> LRAAnsatz:
     full_two_qubit_ring = enabled and topology == "ring"
     edges = (
         entanglement_edges(
-            num_qubits, topology=topology,
+            num_qubits,
+            topology=topology,
             bidirectional_two_qubit_ring=full_two_qubit_ring,
         )
-        if enabled else []
+        if enabled
+        else []
     )
     rotations_per_layer = len(rotations) * num_qubits
     cry_per_layer = len(edges) if enabled and gate == "cry" else 0
@@ -310,7 +339,9 @@ def build_lra_ansatz(num_qubits: int, config: LRAVQCConfig) -> LRAAnsatz:
     def fixed_entangling_block():
         block = QuantumCircuit(num_qubits)
         add_entanglement(
-            block, topology=topology, gate=gate,
+            block,
+            topology=topology,
+            gate=gate,
             bidirectional_two_qubit_ring=full_two_qubit_ring,
         )
         return block
@@ -320,14 +351,19 @@ def build_lra_ansatz(num_qubits: int, config: LRAVQCConfig) -> LRAAnsatz:
             # Echo the fixed gate network to guarantee V_A(0) == I.
             entangler = fixed_entangling_block()
             circuit.compose(entangler, inplace=True)
-            operations.extend((gate, target, control, None) for control, target in edges)
+            operations.extend(
+                (gate, target, control, None) for control, target in edges
+            )
 
         apply_rotations()
 
         if enabled and gate == "cry":
             angles = weights[idx : idx + len(edges)]
             add_entanglement(
-                circuit, topology=topology, gate="cry", angles=angles,
+                circuit,
+                topology=topology,
+                gate="cry",
+                angles=angles,
                 bidirectional_two_qubit_ring=full_two_qubit_ring,
             )
             for control, target in edges:
@@ -345,10 +381,15 @@ def build_lra_ansatz(num_qubits: int, config: LRAVQCConfig) -> LRAAnsatz:
     if idx != count:
         raise RuntimeError("LRA parameter allocation error.")
     return LRAAnsatz(
-        circuit=circuit, weight_parameters=weights, num_qubits=num_qubits,
-        num_layers=config.num_ansatz_layers, ansatz=config.ansatz,
-        operations=tuple(operations), entanglement=enabled,
-        entanglement_topology=topology, entanglement_gate=gate,
+        circuit=circuit,
+        weight_parameters=weights,
+        num_qubits=num_qubits,
+        num_layers=config.num_ansatz_layers,
+        ansatz=config.ansatz,
+        operations=tuple(operations),
+        entanglement=enabled,
+        entanglement_topology=topology,
+        entanglement_gate=gate,
     )
 
 
@@ -362,7 +403,7 @@ def anchored_observable_diagonal(anchor: Pipeline, encoding: LRAEncoding) -> np.
     dimension = 1 << encoding.num_qubits
     diagonal = np.full(dimension, bias, dtype=float)
     if encoding.encoding == "probability_with_size":
-        diagonal[:encoding.num_features] += float(encoding.s_max) * weights
+        diagonal[: encoding.num_features] += float(encoding.s_max) * weights
     else:
         index = np.arange(dimension)
         for q, weight in enumerate(weights):
@@ -384,15 +425,15 @@ def _observable_from_diagonal(diagonal: np.ndarray):
     for mask, coefficient in enumerate(coefficients):
         if abs(coefficient) > 1e-12:
             label = "".join(
-                "Z" if (mask & (1 << q)) else "I"
-                for q in range(n - 1, -1, -1)
+                "Z" if (mask & (1 << q)) else "I" for q in range(n - 1, -1, -1)
             )
             terms.append((label, float(coefficient)))
     return SparsePauliOp.from_list(terms or [("I" * n, 0.0)])
 
 
-def build_lra_vqc(anchor: Pipeline, encoding: LRAEncoding,
-                  config: LRAVQCConfig) -> LRAVQCCircuit:
+def build_lra_vqc(
+    anchor: Pipeline, encoding: LRAEncoding, config: LRAVQCConfig
+) -> LRAVQCCircuit:
     """Assemble fixed LR readout and identity-initialized trainable circuit."""
     _validate_config(config)
     if config.encoding != encoding.encoding:
@@ -408,8 +449,12 @@ def build_lra_vqc(anchor: Pipeline, encoding: LRAEncoding,
     if set(circuit.parameters) != expected:
         raise ValueError("Combined circuit's parameters are inconsistent.")
     positions = {p: i for i, p in enumerate(circuit.parameters)}
-    feature_indices = np.array([positions[p] for p in encoding.feature_parameters], dtype=int)
-    weight_indices = np.array([positions[p] for p in ansatz.weight_parameters], dtype=int)
+    feature_indices = np.array(
+        [positions[p] for p in encoding.feature_parameters], dtype=int
+    )
+    weight_indices = np.array(
+        [positions[p] for p in ansatz.weight_parameters], dtype=int
+    )
     diagonal = anchored_observable_diagonal(anchor, encoding)
     return LRAVQCCircuit(
         circuit=circuit,
@@ -437,11 +482,14 @@ def prepare_lra_amplitudes(X_scaled, encoding: LRAEncoding) -> np.ndarray:
         # creates a new high-order half of the amplitude array.
         states = np.ones((len(X), 1), dtype=complex)
         for q in range(encoding.num_qubits):
-            half_angle = angles[:, q:q + 1] / 2
-            states = np.concatenate((
-                states * np.cos(half_angle),
-                states * np.sin(half_angle),
-            ), axis=1)
+            half_angle = angles[:, q : q + 1] / 2
+            states = np.concatenate(
+                (
+                    states * np.cos(half_angle),
+                    states * np.sin(half_angle),
+                ),
+                axis=1,
+            )
     else:
         if np.any((X < -1e-12) | (X > 1 + 1e-12)):
             raise ValueError("Probability-with-size features must belong to [0,1].")
@@ -451,8 +499,10 @@ def prepare_lra_amplitudes(X_scaled, encoding: LRAEncoding) -> np.ndarray:
         if np.any(auxiliary_prob < -1e-12):
             raise ValueError("Smax does not bound the sum of scaled features.")
         states = np.zeros((len(X), 1 << encoding.num_qubits), dtype=complex)
-        states[:, :encoding.num_features] = np.sqrt(feature_probs)
-        states[:, encoding.num_features] = np.sqrt(np.maximum(auxiliary_prob[:, 0], 0.0))
+        states[:, : encoding.num_features] = np.sqrt(feature_probs)
+        states[:, encoding.num_features] = np.sqrt(
+            np.maximum(auxiliary_prob[:, 0], 0.0)
+        )
     if not np.allclose(np.linalg.norm(states, axis=1), 1.0, atol=1e-10):
         raise RuntimeError("LRA quantum states are not normalized.")
     return states
@@ -465,7 +515,7 @@ def encode_lra_data(X, lra: LRAVQCCircuit) -> np.ndarray:
         return np.arccos(np.clip(scaled, -1.0, 1.0))
     # Amplitudes include the auxiliary component and omit power-of-two padding.
     amplitudes = prepare_lra_amplitudes(scaled, lra.encoding)
-    return amplitudes[:, :lra.encoding.num_encoded_parameters].real
+    return amplitudes[:, : lra.encoding.num_encoded_parameters].real
 
 
 def _cached_initial_states(X_encoded: np.ndarray, lra: LRAVQCCircuit) -> np.ndarray:
@@ -476,21 +526,25 @@ def _cached_initial_states(X_encoded: np.ndarray, lra: LRAVQCCircuit) -> np.ndar
         raise ValueError("Encoded LRA data must be finite.")
     if lra.encoding.encoding == "probability_with_size":
         states = np.zeros((len(X), 1 << lra.num_qubits), dtype=complex)
-        states[:, :X.shape[1]] = X
+        states[:, : X.shape[1]] = X
         if not np.allclose(np.linalg.norm(states, axis=1), 1.0, atol=1e-10):
-            raise ValueError("Encoded probability-with-size states must have unit norm.")
+            raise ValueError(
+                "Encoded probability-with-size states must have unit norm."
+            )
         return states
     states = np.ones((len(X), 1), dtype=complex)
     for q in range(lra.num_qubits):
-        half_angle = X[:, q:q + 1] / 2.0
-        states = np.concatenate((states * np.cos(half_angle),
-                                 states * np.sin(half_angle)), axis=1)
+        half_angle = X[:, q : q + 1] / 2.0
+        states = np.concatenate(
+            (states * np.cos(half_angle), states * np.sin(half_angle)), axis=1
+        )
     return states
 
 
 @dataclass(frozen=True)
 class LRACachedEvaluator:
     """Batched noiseless statevector simulation using direct elementary gates."""
+
     initial_states: np.ndarray
     operations: tuple[tuple[str, int, int | None, int | None], ...]
     observable_diagonal: np.ndarray
@@ -560,7 +614,11 @@ def build_lra_parameter_matrix(X_encoded, weights, lra: LRAVQCCircuit) -> np.nda
     weights = np.asarray(weights, dtype=float).reshape(-1)
     if X.ndim != 2 or X.shape[1] != lra.encoding.num_encoded_parameters:
         raise ValueError("Encoded data shape is incompatible with LRA parameters.")
-    if weights.size != lra.num_weights or not np.isfinite(weights).all() or not np.isfinite(X).all():
+    if (
+        weights.size != lra.num_weights
+        or not np.isfinite(weights).all()
+        or not np.isfinite(X).all()
+    ):
         raise ValueError("Weights and data must be finite with matching dimensions.")
     result = np.empty((len(X), lra.circuit.num_parameters), dtype=float)
     result[:, lra.feature_indices] = X
@@ -568,9 +626,15 @@ def build_lra_parameter_matrix(X_encoded, weights, lra: LRAVQCCircuit) -> np.nda
     return result
 
 
-def lra_expectation_values(X_encoded, weights, lra: LRAVQCCircuit, *,
-                           cached_evaluator: LRACachedEvaluator | None = None,
-                           estimator=None, chunk_size: int | None = None) -> np.ndarray:
+def lra_expectation_values(
+    X_encoded,
+    weights,
+    lra: LRAVQCCircuit,
+    *,
+    cached_evaluator: LRACachedEvaluator | None = None,
+    estimator=None,
+    chunk_size: int | None = None,
+) -> np.ndarray:
     X = np.asarray(X_encoded, dtype=float)
     if lra.evaluation_backend == "cached_state":
         evaluator = cached_evaluator or prepare_lra_cached_evaluator(X, lra)
@@ -598,24 +662,43 @@ def lra_expectation_values(X_encoded, weights, lra: LRAVQCCircuit, *,
     return values
 
 
-def lra_predict_probabilities(X_encoded, weights, lra: LRAVQCCircuit, *,
-                              cached_evaluator: LRACachedEvaluator | None = None,
-                              estimator=None, chunk_size: int | None = None) -> np.ndarray:
+def lra_predict_probabilities(
+    X_encoded,
+    weights,
+    lra: LRAVQCCircuit,
+    *,
+    cached_evaluator: LRACachedEvaluator | None = None,
+    estimator=None,
+    chunk_size: int | None = None,
+) -> np.ndarray:
     logits = lra_expectation_values(
-        X_encoded, weights, lra, cached_evaluator=cached_evaluator,
-        estimator=estimator, chunk_size=chunk_size,
+        X_encoded,
+        weights,
+        lra,
+        cached_evaluator=cached_evaluator,
+        estimator=estimator,
+        chunk_size=chunk_size,
     )
     return np.clip(expit(logits), 1e-12, 1.0 - 1e-12)
 
 
-def verify_lra_anchor(X_raw, lra: LRAVQCCircuit, *,
-                      atol: float = 1e-10, estimator=None,
-                      chunk_size: int | None = None) -> dict[str, float]:
+def verify_lra_anchor(
+    X_raw,
+    lra: LRAVQCCircuit,
+    *,
+    atol: float = 1e-10,
+    estimator=None,
+    chunk_size: int | None = None,
+) -> dict[str, float]:
     """Fail fast if θ=0 does not reproduce LR logits and probabilities."""
     encoded = encode_lra_data(X_raw, lra)
     zeros = np.zeros(lra.num_weights)
     quantum_logits = lra_expectation_values(
-        encoded, zeros, lra, estimator=estimator, chunk_size=chunk_size,
+        encoded,
+        zeros,
+        lra,
+        estimator=estimator,
+        chunk_size=chunk_size,
     )
     classical_logits = np.asarray(lra.anchor.decision_function(X_raw), dtype=float)
     logit_error = float(np.max(np.abs(quantum_logits - classical_logits)))
@@ -637,6 +720,7 @@ class _StopOnStableBCE(Exception):
 @dataclass
 class _EarlyStoppingMonitor:
     """Check |ΔBCE| at 10-evaluation intervals, three times consecutively."""
+
     threshold: float
     interval: int
     patience: int
@@ -663,9 +747,15 @@ class _EarlyStoppingMonitor:
             raise _StopOnStableBCE()
 
 
-def fit_lra_vqc(X_train_encoded, y_train, lra: LRAVQCCircuit,
-                config: LRAVQCConfig, *, estimator=None,
-                chunk_size: int | None = None) -> LRATrainingResult:
+def fit_lra_vqc(
+    X_train_encoded,
+    y_train,
+    lra: LRAVQCCircuit,
+    config: LRAVQCConfig,
+    *,
+    estimator=None,
+    chunk_size: int | None = None,
+) -> LRATrainingResult:
     """Optimize on TRAIN only, with manuscript's 10×3 BCE early stopping.
 
     The zero-weight LR baseline is always included among candidate solutions.
@@ -681,14 +771,21 @@ def fit_lra_vqc(X_train_encoded, y_train, lra: LRAVQCCircuit,
         raise ValueError("Training data must be aligned and contain both classes.")
     if not np.isfinite(X).all():
         raise ValueError("Nonfinite encoded training data.")
-    cached = (prepare_lra_cached_evaluator(X, lra)
-              if lra.evaluation_backend == "cached_state" else None)
+    cached = (
+        prepare_lra_cached_evaluator(X, lra)
+        if lra.evaluation_backend == "cached_state"
+        else None
+    )
     initial = np.zeros(lra.num_weights, dtype=float)
 
     def probabilities(weights):
         return lra_predict_probabilities(
-            X, weights, lra, cached_evaluator=cached,
-            estimator=estimator, chunk_size=chunk_size,
+            X,
+            weights,
+            lra,
+            cached_evaluator=cached,
+            estimator=estimator,
+            chunk_size=chunk_size,
         )
 
     baseline_bce = float(log_loss(y, probabilities(initial), labels=[0, 1]))
@@ -710,30 +807,46 @@ def fit_lra_vqc(X_train_encoded, y_train, lra: LRAVQCCircuit,
         try:
             monitor.record(bce, total)
         finally:
-            if config.verbose and len(monitor.losses) % config.early_stopping_interval == 0:
-                print(f"LRA eval {len(monitor.losses)} | BCE {bce:.8f} | "
-                      f"best objective {best['objective']:.8f}")
+            if (
+                config.verbose
+                and len(monitor.losses) % config.early_stopping_interval == 0
+            ):
+                print(
+                    f"LRA eval {len(monitor.losses)} | BCE {bce:.8f} | "
+                    f"best objective {best['objective']:.8f}"
+                )
         return total
 
     bounds = None
     if config.maximum_correction is not None:
-        bounds = Bounds(-config.maximum_correction * np.ones(lra.num_weights),
-                        config.maximum_correction * np.ones(lra.num_weights))
+        bounds = Bounds(
+            -config.maximum_correction * np.ones(lra.num_weights),
+            config.maximum_correction * np.ones(lra.num_weights),
+        )
     result = None
     stopped_early = False
     try:
         result = minimize(
-            fun=objective, x0=initial, method="COBYLA", bounds=bounds,
-            tol=config.tolerance, options={"maxiter": config.maxiter},
+            fun=objective,
+            x0=initial,
+            method="COBYLA",
+            bounds=bounds,
+            tol=config.tolerance,
+            options={"maxiter": config.maxiter},
         )
     except _StopOnStableBCE:
         stopped_early = True
 
     if stopped_early:
-        success, reason, nit, message = True, "bce_early_stopping", None, (
-            f"|ΔBCE| < {config.early_stopping_threshold:g} for "
-            f"{config.early_stopping_patience} consecutive comparisons, "
-            f"checked every {config.early_stopping_interval} evaluations."
+        success, reason, nit, message = (
+            True,
+            "bce_early_stopping",
+            None,
+            (
+                f"|ΔBCE| < {config.early_stopping_threshold:g} for "
+                f"{config.early_stopping_patience} consecutive comparisons, "
+                f"checked every {config.early_stopping_interval} evaluations."
+            ),
         )
     else:
         success = bool(result.success)
@@ -765,10 +878,19 @@ def fit_lra_vqc(X_train_encoded, y_train, lra: LRAVQCCircuit,
     return training
 
 
-def evaluate_lra_vqc(lra: LRAVQCCircuit, weights, X, y, formulas, *,
-                     subset: Literal["train", "val", "test"], sample_ids,
-                     estimator=None, chunk_size: int | None = None,
-                     verbose: bool = False) -> LRAEvaluation:
+def evaluate_lra_vqc(
+    lra: LRAVQCCircuit,
+    weights,
+    X,
+    y,
+    formulas,
+    *,
+    subset: Literal["train", "val", "test"],
+    sample_ids,
+    estimator=None,
+    chunk_size: int | None = None,
+    verbose: bool = False,
+) -> LRAEvaluation:
     """Evaluate one requested split; never trains or accesses other splits."""
     if subset not in ("train", "val", "test"):
         raise ValueError("subset must be 'train', 'val', or 'test'.")
@@ -776,15 +898,27 @@ def evaluate_lra_vqc(lra: LRAVQCCircuit, weights, X, y, formulas, *,
     y = np.asarray(y).reshape(-1)
     formulas = np.asarray(formulas).reshape(-1)
     sample_ids = np.asarray(sample_ids)
-    if X.ndim != 2 or len(X) == 0 or not (len(X) == len(y) == len(formulas) == len(sample_ids)):
+    if (
+        X.ndim != 2
+        or len(X) == 0
+        or not (len(X) == len(y) == len(formulas) == len(sample_ids))
+    ):
         raise ValueError("Evaluation inputs have incompatible lengths.")
-    if sample_ids.ndim != 1 or pd.isna(sample_ids).any() or not pd.Index(sample_ids).is_unique:
+    if (
+        sample_ids.ndim != 1
+        or pd.isna(sample_ids).any()
+        or not pd.Index(sample_ids).is_unique
+    ):
         raise ValueError("Evaluation sample IDs must be unique and nonmissing.")
     if not set(np.unique(y)) <= {0, 1}:
         raise ValueError("Evaluation labels must be binary.")
     y = y.astype(int)
     scores = lra_predict_probabilities(
-        X, weights, lra, estimator=estimator, chunk_size=chunk_size,
+        X,
+        weights,
+        lra,
+        estimator=estimator,
+        chunk_size=chunk_size,
     )
     predicted = (scores >= 0.5).astype(int)
     metrics = {
@@ -793,16 +927,24 @@ def evaluate_lra_vqc(lra: LRAVQCCircuit, weights, X, y, formulas, *,
         "precision": float(precision_score(y, predicted, zero_division=0)),
         "recall": float(recall_score(y, predicted, zero_division=0)),
         "f1": float(f1_score(y, predicted, zero_division=0)),
-        "roc_auc": float(roc_auc_score(y, scores)) if len(np.unique(y)) == 2 else float("nan"),
-        "pr_auc": float(average_precision_score(y, scores)) if len(np.unique(y)) == 2 else float("nan"),
+        "roc_auc": (
+            float(roc_auc_score(y, scores)) if len(np.unique(y)) == 2 else float("nan")
+        ),
+        "pr_auc": (
+            float(average_precision_score(y, scores))
+            if len(np.unique(y)) == 2
+            else float("nan")
+        ),
     }
-    table = pd.DataFrame({
-        "sample_id": sample_ids,
-        "formula": formulas,
-        "true_label": y,
-        "pred_label": predicted,
-        "prob_label_1": scores,
-    })
+    table = pd.DataFrame(
+        {
+            "sample_id": sample_ids,
+            "formula": formulas,
+            "true_label": y,
+            "pred_label": predicted,
+            "prob_label_1": scores,
+        }
+    )
     table["correct"] = table["true_label"] == table["pred_label"]
     table = table.sort_values("prob_label_1").reset_index(drop=True)
     if verbose:
