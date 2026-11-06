@@ -22,6 +22,9 @@ class SplitConfig:
     val_size: float = 0.30
     random_state: int = 42
     verbose: bool = False
+    nested_train_rows: int | None = None
+    nested_val_rows: int | None = None
+    nested_random_state: int = 42
 
 
 @dataclass(frozen=True)
@@ -545,3 +548,73 @@ def get_split_data(
         return split
 
     raise ValueError(f"Unknown split mode: {config.mode!r}.")
+
+
+def make_nested_quantum_split(parent: SplitData, config: SplitConfig) -> SplitData:
+    """Use a small, balanced train/validation subset of the canonical split.
+
+    Call ``select_features(parent, config.data.feature_selection)`` BEFORE
+    this function, while the parent contains all 700 training rows. This
+    ensures the original SHA-256 SHAP provenance check uses the 700 rows.
+
+    Child train samples come only from the parent's train (700), child
+    validation samples only from the parent's validation (300). Test remains
+    the canonical held-out material-wise test, unchanged. The same fixed seed
+    and row identifiers guarantee identical selections in VQC and PQF.
+    """
+    from dataclasses import replace
+
+    n_train, n_val = config.nested_train_rows, config.nested_val_rows
+    if n_train is None and n_val is None:
+        return parent
+    if (n_train is None or n_val is None or n_train < 2 or n_val < 2
+            or n_train % 2 or n_val % 2):
+        raise ValueError("Nested train/validation sizes must be positive even integers.")
+
+    validate_split_data(parent)
+
+    def balanced_ids(labels: pd.Series, size: int, seed: int) -> pd.Index:
+        selected = []
+        for label in (0, 1):
+            candidates = labels.index[labels == label]
+            if len(candidates) < size // 2:
+                raise ValueError(
+                    f"Insufficient class {label} rows for nested size {size}."
+                )
+            ids = pd.Series(candidates).sample(
+                n=size // 2, replace=False, random_state=seed + label
+            ).to_numpy()
+            selected.append(ids)
+        ordered = np.random.default_rng(seed + 100).permutation(
+            np.concatenate(selected)
+        )
+        return pd.Index(ordered)
+
+    train_ids = balanced_ids(parent.y_train, n_train, config.nested_random_state)
+    val_ids = balanced_ids(parent.y_val, n_val, config.nested_random_state + 200)
+    child = replace(
+        parent,
+        X_train=parent.X_train.loc[train_ids].copy(),
+        y_train=parent.y_train.loc[train_ids].copy(),
+        formulas_train=parent.formulas_train.loc[train_ids].copy(),
+        X_val=parent.X_val.loc[val_ids].copy(),
+        y_val=parent.y_val.loc[val_ids].copy(),
+        formulas_val=parent.formulas_val.loc[val_ids].copy(),
+    )
+    child = replace(child, split_summary=pd.DataFrame([
+        split_diagnostics(name, getattr(child, f"X_{name}"),
+                          getattr(child, f"y_{name}"),
+                          getattr(child, f"formulas_{name}"))
+        for name in ("train", "val", "test")
+    ]))
+
+    validate_split_data(child)
+    if not child.X_train.index.isin(parent.X_train.index).all():
+        raise ValueError("Nested train data must be a subset of the 700 training rows.")
+    if not child.X_val.index.isin(parent.X_val.index).all():
+        raise ValueError("Nested validation must be a subset of the 300 validation rows.")
+    if config.verbose:
+        print("=== NESTED TRAIN/VALIDATION (700 SHAP -> 70/30) ===")
+        print(child.split_summary.to_string(index=False))
+        print("Nested material-wise separation: PASSED")
+    return child

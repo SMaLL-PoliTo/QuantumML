@@ -20,25 +20,29 @@ split:
   processed_dir: ../data/processed
   val_size: 0.30
   random_state: 42
+  nested_train_rows: 70      # balanced subset of the canonical 700 training rows
+  nested_val_rows: 30        # balanced subset of the canonical 300 validation rows
+  nested_random_state: 42   # common selection for VQC and PQF
   verbose: true
 
 vqc:
-  encoding: amplitude
+  encoding: dense_angle
   uniform_superposition: false
 
   normalization_margin: 0.10
   clip_normalized: true
 
   ansatz: ry          # ry | rx_ry | ry_rx | rz_ry_rx | efficient_su2_rx_ry | efficient_su2_rz_ry_rx
-  num_ansatz_layers: 3
+  num_ansatz_layers: 4
   ansatz_entanglement: true
-  ansatz_entanglement_topology: ring   # ring | star
+  ansatz_entanglement_topology: star   # ring | star
   ansatz_entanglement_gate: cx         # cx | cz | cry
   evaluation_backend: cached_state    # estimator | cached_state
 
-  observable: all_z
+  observable: specific_z
+  observable_qubit: 2
 
-  optimizer: cobyla
+  optimizer: 
   maxiter: 50000
   tolerance: 1.0e-6
   early_stopping: true

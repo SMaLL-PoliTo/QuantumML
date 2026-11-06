@@ -20,6 +20,9 @@ split:
   processed_dir: ../data/processed
   val_size: 0.30
   random_state: 42
+  nested_train_rows: 70      # balanced subset of the canonical 700 training rows
+  nested_val_rows: 30        # balanced subset of the canonical 300 validation rows
+  nested_random_state: 42   # common selection for VQC and PQF
   verbose: true
 
 pqf:

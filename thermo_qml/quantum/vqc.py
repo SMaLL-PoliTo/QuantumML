@@ -63,6 +63,7 @@ ALLOWED_ANSATZE = [
 ALLOWED_OBSERVABLES = [
     "last_z",
     "all_z",
+    "specific_z",
 ]
 
 
@@ -79,6 +80,7 @@ class VQCConfig:
     ansatz_entanglement_gate: EntanglementGate = "cx"
     evaluation_backend: EvaluationBackend = "estimator"
     observable: ObservableType = "all_z"
+    observable_qubit: int = 0
     optimizer: OptimizerType = "cobyla"
     maxiter: int = 500
     tolerance: float = 1e-6
@@ -604,12 +606,18 @@ def build_vqc_circuit(
     circuit.compose(ansatz.circuit, inplace=True)
 
     # 3. Construct observable
-    observable = SparsePauliOp(
-        make_z_observable(
-            encoding.num_qubits,
-            config.observable,
+    if config.observable == "specific_z":
+        observable = SparsePauliOp.from_sparse_list(
+            [("Z", [config.observable_qubit], 1.0)],
+            num_qubits=encoding.num_qubits,
         )
-    )
+    else:
+        observable = SparsePauliOp(
+            make_z_observable(
+                encoding.num_qubits,
+                config.observable,
+            )
+        )
 
     # 4. Verify parameter consistency
     expected_parameters = set(encoding.feature_parameters) | set(

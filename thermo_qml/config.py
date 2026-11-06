@@ -107,6 +107,11 @@ def parse_split_config(raw: dict, config_path: Path) -> SplitConfig:
         ),
         val_size=float(split_config.get("val_size", 0.30)),
         random_state=int(split_config.get("random_state", 42)),
+        nested_train_rows=(int(split_config["nested_train_rows"])
+            if split_config.get("nested_train_rows") is not None else None),
+        nested_val_rows=(int(split_config["nested_val_rows"])
+            if split_config.get("nested_val_rows") is not None else None),
+        nested_random_state=int(split_config.get("nested_random_state", 42)),
         verbose=bool(split_config.get("verbose", False)),
     )
 
@@ -231,6 +236,7 @@ def parse_vqc_config(raw: dict) -> VQCConfig:
         ansatz_entanglement_gate=vqc.get("ansatz_entanglement_gate", "cx"),
         evaluation_backend=vqc.get("evaluation_backend", "estimator"),
         observable=vqc.get("observable", "all_z"),
+        observable_qubit=int(vqc.get("observable_qubit", 0)),
         optimizer=vqc.get("optimizer", "cobyla"),
         maxiter=int(vqc.get("maxiter", 500)),
         tolerance=float(vqc.get("tolerance", 1e-6)),
